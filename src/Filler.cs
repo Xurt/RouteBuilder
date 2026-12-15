@@ -354,6 +354,18 @@ public static class Filler
         public Dictionary<int, MissingPickup> Missing = new();           // done or handed in by the guides, never picked up
     }
 
+    /// <summary>Whether another quest needs this one or follows it in a chain.</summary>
+    static bool HasFollowUp(GameData data, int q)
+    {
+        if (followed == null || followedData != data)
+        {
+            followedData = data;
+            followed = data.Quests.Values.SelectMany(r => r.PreGroup.Concat(r.PreSingle)).Concat(data.Quests.Values.Select(r => r.NextInChain)).ToHashSet();
+        }
+        return followed.Contains(q);
+    }
+    static HashSet<int>? followed; static GameData? followedData;
+
     /// <summary>Text for a guide line: nothing that RestedXP reads as a tag or a command.</summary>
     static string Safe(string t) => t.Replace("<<", "<").Replace(">>", ">").Replace("[[", "[").Replace("]]", "]");
 
@@ -426,13 +438,21 @@ public static class Filler
         foreach (int id in missingHere) if (data.Quests.TryGetValue(id, out var mr)) AddSpawns(mr.StartNpcs, mr.StartObjects);
 
         var fc = new FillCfg(); ZoneModel model = null!; HashSet<int> questAreas = new(), chain = new(); var alternatives = new Dictionary<int, int>();
+        // a chain's start: a quest at this guide's levels that is picked up in its zones, or picked up elsewhere (a city, the
+        // zone next door: the Undead paladins' "Diplomatic Incident" from Tirisfal for the Sepulcher) and done or handed in here
+        // (handed in where this guide quests or goes, with something to do or a quest after it: not a level-1 breadcrumb
+        // from a city to a trainer the guide visits anyway, nor an Elwynn quest whose wolf meat also drops in Dun Morogh)
+        bool StartsHere(Quest q) => q.Start != null && q.Start.Cands.Any(c => questAreas.Contains(c.Area));
+        bool EndsHere(Quest q) => q.End != null && q.End.Cands.Any(c => questAreas.Contains(c.Area) || run.Visits[gi].Contains(data.Parent(model.Areas[c.Area].Id)));
+        bool Starter(Quest q) => q.Level >= lo && q.Level <= hi
+            && (StartsHere(q) || EndsHere(q) && (q.Routed.Count > 0 || HasFollowUp(data, q.Id)));
         for (int pass = 0; pass < 4; pass++)
         {
             model = BuildModel(data, faction, zoneSteps.Select(z => z.Area).ToList(), lo, hi, fc = new FillCfg(), extra.Select(id => data.Areas[id]).ToList(), missingHere);
             questAreas = new HashSet<int>();
             for (int i = 0; i < model.Areas.Count; i++) if (zoneSteps.Any(z => z.Area.Id == model.Areas[i].Id)) questAreas.Add(i);
             // the chains: starters (picked up in this guide's zones) and what follows them or what the guides do
-            var roots = doneBy.Concat(carriedIn).Concat(model.Quests.Values.Where(q => !inSet.Contains(q.Id) && q.Start != null && q.Start.Cands.Any(c => questAreas.Contains(c.Area))).Select(q => q.Id)).ToHashSet();
+            var roots = doneBy.Concat(carriedIn).Concat(model.Quests.Values.Where(q => !inSet.Contains(q.Id) && Starter(q)).Select(q => q.Id)).ToHashSet();
             chain = new HashSet<int>();
             // another race's version of a quest the guides do ("Call of Earth" from Kodo Rock for tauren, from Spirit Rock for
             // orcs and trolls): the same name, after the same quest, and neither needs the other
@@ -460,9 +480,10 @@ public static class Filler
             // where they go: their givers, hand-ins and objectives; a model with those areas linked
             int had = extra.Count;
             foreach (int id in chain) { var r = data.Quests[id]; AddSpawns(r.StartNpcs.Concat(r.EndNpcs), r.StartObjects.Concat(r.EndObjects)); }
-            foreach (var q in model.Quests.Values.Where(q => !inSet.Contains(q.Id) && (chain.Contains(q.Id) || q.Start != null && q.Start.Cands.Any(c => questAreas.Contains(c.Area)))))
+            foreach (var q in model.Quests.Values.Where(q => !inSet.Contains(q.Id) && (chain.Contains(q.Id) || Starter(q))))
             {
                 if (q.Carried) AddSpawns(q.Row.EndNpcs, q.Row.EndObjects);
+                if (q.Arrival) AddSpawns(q.Row.StartNpcs, q.Row.StartObjects);     // picked up elsewhere: its giver's area too
                 foreach (var o in q.Unrouted) if (o.Elsewhere != null && data.FindArea(o.Elsewhere) is { } ea) AddArea(ea.Id);
             }
             if (extra.Count == had) break;
@@ -506,7 +527,8 @@ public static class Filler
             if (inSet.Contains(q.Id) && !carried) continue;
             bool inChain = chain.Contains(q.Id);
             // a quest only starts a chain where this guide quests; one that follows another can be picked up anywhere
-            if (!inChain && !carried && (q.Start == null || q.Start.Cands.All(c => !questAreas.Contains(c.Area)) || q.Level < lo)) continue;
+            if (!inChain && !carried && !Starter(q)) continue;
+            if (!inChain && !carried && !StartsHere(q) && !ForUs(q.Row)) continue;   // another class's or race's quest that only ends here
             int alt = q.PreAll.Concat(q.PreAny).FirstOrDefault(alternatives.ContainsKey);
             string? why = theirs.Contains(q.Id) ? $"the guides do it for the {(faction == "Horde" ? "Alliance" : "Horde")} only"
                 : alternatives.ContainsKey(q.Id) ? $"another race's version of {QN(alternatives[q.Id])}, which the guides do"
@@ -614,7 +636,9 @@ public static class Filler
         foreach (var (q, ow) in openCands.OrderBy(o => o.Q.Level).ThenBy(o => o.Q.Id))
         {
             if (inSet.Contains(q.Id)) continue;
-            string? why = TryPlace(q, model, nodes, gi, g, turnedIn, placedHere, rejected, questAreas, visitedIdx, maxDetour, data, PlaceMode.PickupOnly, out var done);
+            // only on the way (where the guide or a trip fill added goes): no long trip just to pick up a quest it cannot finish
+            string? why = TryPlace(q, model, nodes, gi, g, turnedIn, placedHere, rejected, questAreas, visitedIdx, Math.Min(maxDetour, OpenPickupYards), data, PlaceMode.PickupOnly, out var done);
+            if (why != null && why.StartsWith("too far")) why = $"its giver is off the route (more than {OpenPickupYards} yd for a pickup only)";
             if (why != null) { left.Add(Line(q, $"{ow}; and {why}")); rejected[q.Id] = why; continue; }
             run.Open[q.Id] = new OpenQuest { From = gi, Why = ow, Name = q.Name, Tag = q.Tag, Level = q.Level };
             inSet.Add(q.Id);
@@ -836,6 +860,7 @@ public static class Filler
     /// why it could not, or null. Gap i is between node i-1 and node i; gap 0 (before the guide's first step) is not used.
     /// </summary>
     enum PlaceMode { Whole, PickupOnly, Finish, MissingPickup }
+    const int OpenPickupYards = 500;             // a quest fill can only pick up, not finish: its pickup adds at most this much walking
     const int CarryLevels = 3;                   // a quest picked up to finish later: the later guide starts at most this far above its level
 
     static string? TryPlace(Quest q, ZoneModel m, List<Node> nodes, int gi, Guide g, Dictionary<int, (int Guide, int Step)> turnedIn,
