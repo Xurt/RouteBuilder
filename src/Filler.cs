@@ -29,6 +29,7 @@ public static class Filler
         public List<(int Q, int Obj)> Objs = new();  // .complete quest,objective and .collect item,count,quest[,objective] (0: objective not given)
         public double? XpLevel;                  // a grind step (".xp 21+23750"): the level it gets you to
         public string Text = "";                 // its first ">>" line, for the report
+        public string FirstCmd = "", FirstGoto = "";   // its first command line (not .goto) and first .goto, when it has no ">>" line
     }
 
     sealed class Guide
@@ -100,7 +101,7 @@ public static class Filler
             if (onlyFaction != null && faction != onlyFaction) continue;
             var mine = guides.Where(g => g.Faction == faction).ToList();
             if (mine.Count == 0) continue;
-            (notCovered[faction], missing[faction]) = FillFaction(data, faction, mine, maxDetour);
+            (notCovered[faction], missing[faction]) = FillFaction(data, faction, mine, maxDetour, !opt.ContainsKey("no-quest-text"));
         }
 
         Directory.CreateDirectory(outDir);
@@ -232,7 +233,9 @@ public static class Filler
             else if (bare.StartsWith("#optional")) cur.Optional = true;
             else if (Regex.Match(bare, @"^\.abandon\s+(\d+)") is { Success: true } ab) cur.Abandons.Add(int.Parse(ab.Groups[1].Value));
             else if (bare.StartsWith(".dungeon")) { cur.Dungeon = true; cur.XpLevel = null; }
-            else if (bare.StartsWith(">>") && cur.Text.Length == 0) cur.Text = Regex.Replace(bare[2..], @"\|cRXP_[A-Z]+_|\|c[0-9A-Fa-f]{8}|\|r|\|T[^|]*\|t", "").Trim();
+            if (bare.StartsWith(".goto") && cur.FirstGoto.Length == 0) cur.FirstGoto = bare;
+            else if (bare.StartsWith(".") && cur.FirstCmd.Length == 0) cur.FirstCmd = bare;
+            if (bare.StartsWith(">>") && cur.Text.Length == 0) cur.Text = Regex.Replace(bare[2..], @"\|cRXP_[A-Z]+_|\|c[0-9A-Fa-f]{8}|\|r|\|T[^|]*\|t", "").Trim();
             var gm = GotoRx.Match(bare);
             if (gm.Success)
             {
@@ -281,7 +284,7 @@ public static class Filler
         return order;
     }
 
-    static (List<string> NotCovered, List<string> Missing) FillFaction(GameData data, string faction, List<Guide> guides, double maxDetour)
+    static (List<string> NotCovered, List<string> Missing) FillFaction(GameData data, string faction, List<Guide> guides, double maxDetour, bool questText = true)
     {
         var notes = new List<string>();
         var order = Chain(guides, notes);
@@ -367,7 +370,7 @@ public static class Filler
         // a quest picked up to be finished in a later guide that could not finish it after all
         foreach (var (q, c) in run.Carry.Where(c => !run.AddedIn.ContainsKey(c.Key)))
             order[c.From].Report.Add($"  Note: {data.Quests.GetValueOrDefault(q)?.Name ?? "?"} [{q}] is picked up here to be finished in {order[c.To].Name}, which could not fit it; finish it yourself or drop it.");
-        return (NotCovered(data, faction, order, inSet, run), MissingSteps(data, faction, order, Counts));
+        return (NotCovered(data, faction, order, inSet, run), MissingSteps(data, faction, order, Counts, questText));
     }
 
     /// <summary>
@@ -375,7 +378,7 @@ public static class Filler
     /// picked up, picked up but never handed in, handed in with no step for its objectives, handed in before it is picked up),
     /// and the quests fill would add, with where. For adding by hand; the guides are not written.
     /// </summary>
-    static List<string> MissingSteps(GameData data, string faction, List<Guide> order, Func<SrcStep, bool> counts)
+    static List<string> MissingSteps(GameData data, string faction, List<Guide> order, Func<SrcStep, bool> counts, bool questText)
     {
         var all = order.SelectMany(g => g.Steps).ToList();
         var accepted = all.SelectMany(s => s.Accepts).ToHashSet();
@@ -479,6 +482,25 @@ public static class Filler
             // what fill would add
             Part("New quests that fit this guide (what fill would add, and where)", g.AddedLines);
             nNew += g.AddedLines.Count;
+
+            // the steps themselves, as fill would write them, by where they go: ready to paste
+            if (g.Inserts.Count > 0)
+            {
+                sec.Add("  RXP steps to paste (the new pickups, objectives and hand-ins above, as fill would write them):");
+                foreach (var (at, add) in g.Inserts.OrderBy(x => x.Before))
+                {
+                    int sn = g.Steps.FindIndex(x => x.Line >= at);
+                    sec.Add(sn < 0 ? "    -- at the end of the guide"
+                          : sn == 0 ? $"    -- before step 1 ({Describe(g.Steps[0], data)})"
+                          : $"    -- after step {g.Steps[sn - 1].No} ({Describe(g.Steps[sn - 1], data)}), before step {g.Steps[sn].No} ({Describe(g.Steps[sn], data)})");
+                    string text = "RegisterGuide([[\n" + string.Join("\n", add) + "\n]])";
+                    if (questText) text = QuestText.Apply(text, data);
+                    text = Indent(text);
+                    var body = RxpServices.GuideRx.Match(text).Groups["body"].Value.Split('\n').Select(l => l.TrimEnd('\r')).Where(l => l.Trim().Length > 0);
+                    sec.AddRange(body.Select(l => "    " + l.Replace("]]", "] ]").Replace("[[", "[ [")));
+                    sec.Add("");
+                }
+            }
 
             if (sec.Count == 0) continue;
             o.Add($"{g.Name}   ({Path.GetFileName(g.File)})");
@@ -1306,7 +1328,8 @@ public static class Filler
         if (s.TurnIns.Count > 0) return "turn in " + QN(s.TurnIns[0]);
         if (s.Accepts.Count > 0) return "accept " + QN(s.Accepts[0]);
         if (s.Completes.Count > 0) return QN(s.Completes[0]);
-        return s.Text.Length > 0 ? (s.Text.Length > 50 ? s.Text[..50] + "..." : s.Text) : "a step";
+        string t = s.Text.Length > 0 ? s.Text : s.FirstCmd.Length > 0 ? s.FirstCmd : s.FirstGoto;
+        return t.Length > 0 ? (t.Length > 50 ? t[..50] + "..." : t) : "a step";
     }
 
     // ------------------------------------------------------------------ writing the new steps
