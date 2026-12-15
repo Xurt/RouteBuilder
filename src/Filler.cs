@@ -41,6 +41,7 @@ public static class Filler
         public List<SrcStep> Steps = new();
         public int? Lo, Hi;
         public List<string> Report = new();
+        public HashSet<int> QuestZones = new();     // the zones fill looked for missed quests in (parent area IDs)
         public int Added;
         public List<(int Before, List<string> Lines)> Inserts = new();   // new steps, by the body line they go in front of
     }
@@ -88,12 +89,13 @@ public static class Filler
         foreach (var g in guides.Where(g => g.Faction == "")) Console.WriteLine($"  {g.Name} ({Path.GetFileName(g.File)}): no << Horde / << Alliance line and no lines tagged with a faction, left as it is");
         Console.WriteLine($"{guides.Count} guides in {files.Count} files: {guides.Count(g => g.Faction == "Horde")} Horde, {guides.Count(g => g.Faction == "Alliance")} Alliance");
 
+        var notCovered = new Dictionary<string, List<string>>();
         foreach (var faction in new[] { "Horde", "Alliance" })
         {
             if (onlyFaction != null && faction != onlyFaction) continue;
             var mine = guides.Where(g => g.Faction == faction).ToList();
             if (mine.Count == 0) continue;
-            FillFaction(data, faction, mine, maxDetour);
+            notCovered[faction] = FillFaction(data, faction, mine, maxDetour);
         }
 
         Directory.CreateDirectory(outDir);
@@ -111,6 +113,12 @@ public static class Filler
             total += f.Guides.Sum(g => g.Added);
         }
         Console.WriteLine($"\n{total} quests added. Guides written to {Path.GetFullPath(outDir)} (a .report.txt next to each says what was added and what was left out, and why).");
+        foreach (var (faction, lines) in notCovered)
+        {
+            string name = $"Not covered ({faction}).txt";
+            File.WriteAllLines(Path.Combine(outDir, name), lines);
+            Console.WriteLine($"{faction}: {lines.Count(l => l.StartsWith("    Lvl"))} quests no guide does, even after fill: see {name}");
+        }
         Console.WriteLine($"To pack them into the addon: .\\Make-Addon.ps1 -GuidesPath \"{outDir}\"");
         return 0;
     }
@@ -248,7 +256,7 @@ public static class Filler
         return order;
     }
 
-    static void FillFaction(GameData data, string faction, List<Guide> guides, double maxDetour)
+    static List<string> FillFaction(GameData data, string faction, List<Guide> guides, double maxDetour)
     {
         var notes = new List<string>();
         var order = Chain(guides, notes);
@@ -334,6 +342,88 @@ public static class Filler
         // a quest picked up to be finished in a later guide that could not finish it after all
         foreach (var (q, c) in run.Carry.Where(c => !run.AddedIn.ContainsKey(c.Key)))
             order[c.From].Report.Add($"  Note: {data.Quests.GetValueOrDefault(q)?.Name ?? "?"} [{q}] is picked up here to be finished in {order[c.To].Name}, which could not fit it; finish it yourself or drop it.");
+        return NotCovered(data, faction, order, inSet, run);
+    }
+
+    /// <summary>
+    /// Every quest of the faction up to the guides' top level that no guide does, even after fill, by zone: why a guide left
+    /// it out, or why none looked at it. For adding by hand.
+    /// </summary>
+    static List<string> NotCovered(GameData data, string faction, List<Guide> order, HashSet<int> inSet, FactionRun run)
+    {
+        long fmask = Game.Races(faction).Aggregate(0L, (mk, r) => mk | r.Bit);
+        int top = order.Where(g => g.Hi != null).Select(g => g.Hi!.Value).DefaultIfEmpty(60).Max();
+        string AreaName(int id) => data.Areas.GetValueOrDefault(data.Parent(id))?.Name ?? data.Areas.GetValueOrDefault(id)?.Name ?? $"area {id}";
+        int? GiverArea(QuestRow r)
+        {
+            foreach (int n in r.StartNpcs) if (data.Npcs.TryGetValue(n, out var nn) && nn.Spawns.Count > 0) return data.Parent(nn.Spawns.Keys.First());
+            foreach (int o in r.StartObjects) if (data.Objects.TryGetValue(o, out var oo) && oo.Spawns.Count > 0) return data.Parent(oo.Spawns.Keys.First());
+            return null;
+        }
+        string Who(QuestRow r)
+        {
+            var parts = new List<string>();
+            var races = Game.Races(faction).Where(x => (r.Races & x.Bit) != 0).Select(x => x.Name).ToList();
+            if (r.Races != 0 && races.Count < Game.Races(faction).Length) parts.Add(string.Join("/", races));
+            if (r.Classes != 0) parts.Add(string.Join("/", Game.Classes.Where(c => (r.Classes & c.Bit) != 0).Select(c => c.Name)));
+            return parts.Count > 0 ? $" ({string.Join(" ", parts)})" : "";
+        }
+        var byZone = new SortedDictionary<string, List<(int Lvl, string Line)>>(StringComparer.OrdinalIgnoreCase);
+        int events = 0, repeat = 0, helpers = 0, higher = 0;
+        foreach (var r in data.Quests.Values)
+        {
+            if (inSet.Contains(r.Id) || r.Races != 0 && (r.Races & fmask) == 0) continue;
+            if (r.StartNpcs.Count + r.StartObjects.Count + r.StartItems.Count == 0) continue;     // nothing gives it
+            if (r.Parent != 0) { helpers++; continue; }
+            if (r.Repeatable) { repeat++; continue; }
+            if (r.ZoneOrSort is -22 or -284 or -364 or -365 or -366 or -367 or -368 or -369 or -370 or -374 or -375 or -376 or -1002 or -1003) { events++; continue; }
+            if (r.Level > top) { higher++; continue; }
+            int? ga = GiverArea(r);
+            string zone = r.ZoneOrSort > 0 ? AreaName(r.ZoneOrSort) : ga != null ? AreaName(ga.Value) : r.StartItems.Count > 0 ? "Started from an item" : "Unknown";
+            string why;
+            bool instance = r.ZoneOrSort > 0 && (data.Instances.Contains(r.ZoneOrSort) || data.Instances.Contains(data.Parent(r.ZoneOrSort))
+                            || data.Areas.GetValueOrDefault(r.ZoneOrSort) is { HasBounds: false } || zone.Contains("dungeon", StringComparison.OrdinalIgnoreCase));
+            if (instance) zone = "Dungeons and battlegrounds";
+            if (run.LeftWhy.TryGetValue(r.Id, out var lw)) why = $"{lw.Guide}: {lw.Why}";
+            else if (instance) why = $"a dungeon or battleground quest ({AreaName(r.ZoneOrSort)})";
+            // what the zone model of a guide at its level, for its race, said (not a starter for other races, or a guide 10 levels on)
+            else if (run.ModelWhy.TryGetValue(r.Id, out var mws) && mws.FirstOrDefault(x => x.Guide.Lo <= r.Level && r.Level <= x.Guide.Hi
+                         && (x.Guide.Races.Count == 0 || r.Races == 0 || Game.Races(faction).Any(rc => (r.Races & rc.Bit) != 0 && x.Guide.Races.Contains(rc.Name, StringComparer.OrdinalIgnoreCase)))) is { Guide: not null } mw)
+                why = $"{mw.Guide.Name}: {mw.Why}";
+            else if (r.NeedsSkill) why = "needs a profession skill";
+            else if (r.StartNpcs.Count + r.StartObjects.Count == 0) why = "starts from an item (a drop or a find), which fill does not place";
+            else if (ga == null) why = "the database has no spawn for its giver";
+            else
+            {
+                var thereG = order.Where(g => g.Lo != null && g.QuestZones.Contains(ga.Value)).ToList();
+                var there = thereG.Select(g => $"{g.Lo}-{g.Hi}").Distinct().ToList();
+                var atLevel = thereG.Where(g => g.Lo <= r.Level && r.Level <= g.Hi).ToList();
+                bool ForRace(Guide g) => g.Races.Count == 0 || r.Races == 0 || Game.Races(faction).Any(rc => (r.Races & rc.Bit) != 0 && g.Races.Contains(rc.Name, StringComparer.OrdinalIgnoreCase));
+                string gz = AreaName(ga.Value);
+                why = there.Count == 0 ? $"picked up in {gz}, where no guide quests"
+                    : atLevel.Count > 0 && !atLevel.Any(ForRace) ? $"picked up in {gz} at level {r.Level}; the guide there at that level is for other races ({string.Join("; ", atLevel.Select(g => $"{g.Name}: {string.Join("/", g.Races)}"))})"
+                    : atLevel.Count > 0 ? $"picked up in {gz} at level {r.Level}; {string.Join(", ", atLevel.Select(g => g.Name))} quests there at that level but did not take it (no reason recorded)"
+                    : $"picked up in {gz} at level {r.Level} (needs {r.ReqLevel}); the guides there are {string.Join(", ", there)}";
+                if (r.PreGroup.Concat(r.PreSingle).Any() && r.PreGroup.Concat(r.PreSingle).All(p => !inSet.Contains(p)))
+                    why += $"; and it needs {string.Join(" or ", r.PreGroup.Concat(r.PreSingle).Distinct().Take(3).Select(p => $"{data.Quests.GetValueOrDefault(p)?.Name ?? "?"} [{p}]"))}, which no guide does";
+            }
+            if (!byZone.TryGetValue(zone, out var list)) byZone[zone] = list = new();
+            list.Add((r.Level, $"    Lvl {r.Level,-2} {r.Name} [{r.Id}]{Who(r)}: {why}"));
+        }
+        var o = new List<string>
+        {
+            $"Quests for the {faction} up to level {top} that no guide in the folder does, even after fill, by the zone they belong to.",
+            "Each says why: what the guide that looked at it says, or why no guide looked at it. For adding by hand.",
+            ""
+        };
+        foreach (var (zone, list) in byZone.OrderBy(z => z.Value.Min(x => x.Lvl)).ThenBy(z => z.Key))
+        {
+            o.Add($"{zone} ({list.Count})");
+            o.AddRange(list.OrderBy(x => x.Lvl).ThenBy(x => x.Line).Select(x => x.Line));
+            o.Add("");
+        }
+        o.Add($"Not listed: {higher} above level {top}, {events} seasonal or event quests, {repeat} repeatable, {helpers} helper quests that come with another (their parent is listed).");
+        return o;
     }
 
     /// <summary>A quest fill picks up but cannot finish where it is picked up (its hand-in is on another continent, say).</summary>
@@ -352,7 +442,21 @@ public static class Filler
         public HashSet<int> SomeOnly = new();                            // quests the set hands in only on steps for some characters
         public Dictionary<int, OpenQuest> Open = new();                  // picked up, but no guide so far could finish it
         public Dictionary<int, MissingPickup> Missing = new();           // done or handed in by the guides, never picked up
+        public Dictionary<int, (string Guide, string Why)> LeftWhy = new(); // why a guide left a quest out (the first guide that did)
+        public Dictionary<int, List<(Guide Guide, string Why)>> ModelWhy = new(); // why guides' zone models left a quest out before fill saw it
     }
+
+    /// <summary>Whether another quest needs this one or follows it in a chain.</summary>
+    static bool HasFollowUp(GameData data, int q)
+    {
+        if (followed == null || followedData != data)
+        {
+            followedData = data;
+            followed = data.Quests.Values.SelectMany(r => r.PreGroup.Concat(r.PreSingle)).Concat(data.Quests.Values.Select(r => r.NextInChain)).ToHashSet();
+        }
+        return followed.Contains(q);
+    }
+    static HashSet<int>? followed; static GameData? followedData;
 
     /// <summary>Text for a guide line: nothing that RestedXP reads as a tag or a command.</summary>
     static string Safe(string t) => t.Replace("<<", "<").Replace(">>", ">").Replace("[[", "[").Replace("]]", "]");
@@ -398,6 +502,7 @@ public static class Filler
         if (zoneSteps.Count == 0) throw new InvalidOperationException("it does no quest objectives outside the cities, so there is no zone to look for missed quests in");
         g.Report.Add($"  Levels {lo}-{hi}; looked for missed quests in {string.Join(", ", zoneSteps.Select(z => $"{z.Area.Name} ({z.Count} objective step{(z.Count == 1 ? "" : "s")})"))}");
         var main = zoneSteps[0].Area;
+        g.QuestZones = zoneSteps.Select(z => data.Parent(z.Area.Id)).ToHashSet();
 
         // quest chains: what follows a quest this guide or the ones before it do (or fill added to them), wherever it is
         var earlier = Ancestors(run.Order, gi);
@@ -426,13 +531,21 @@ public static class Filler
         foreach (int id in missingHere) if (data.Quests.TryGetValue(id, out var mr)) AddSpawns(mr.StartNpcs, mr.StartObjects);
 
         var fc = new FillCfg(); ZoneModel model = null!; HashSet<int> questAreas = new(), chain = new(); var alternatives = new Dictionary<int, int>();
+        // a chain's start: a quest at this guide's levels that is picked up in its zones, or picked up elsewhere (a city, the
+        // zone next door: the Undead paladins' "Diplomatic Incident" from Tirisfal for the Sepulcher) and done or handed in here
+        // (handed in where this guide quests or goes, with something to do or a quest after it: not a level-1 breadcrumb
+        // from a city to a trainer the guide visits anyway, nor an Elwynn quest whose wolf meat also drops in Dun Morogh)
+        bool StartsHere(Quest q) => q.Start != null && q.Start.Cands.Any(c => questAreas.Contains(c.Area));
+        bool EndsHere(Quest q) => q.End != null && q.End.Cands.Any(c => questAreas.Contains(c.Area) || run.Visits[gi].Contains(data.Parent(model.Areas[c.Area].Id)));
+        bool Starter(Quest q) => q.Level >= lo && q.Level <= hi
+            && (StartsHere(q) || EndsHere(q) && (q.Routed.Count > 0 || HasFollowUp(data, q.Id)));
         for (int pass = 0; pass < 4; pass++)
         {
             model = BuildModel(data, faction, zoneSteps.Select(z => z.Area).ToList(), lo, hi, fc = new FillCfg(), extra.Select(id => data.Areas[id]).ToList(), missingHere);
             questAreas = new HashSet<int>();
             for (int i = 0; i < model.Areas.Count; i++) if (zoneSteps.Any(z => z.Area.Id == model.Areas[i].Id)) questAreas.Add(i);
             // the chains: starters (picked up in this guide's zones) and what follows them or what the guides do
-            var roots = doneBy.Concat(carriedIn).Concat(model.Quests.Values.Where(q => !inSet.Contains(q.Id) && q.Start != null && q.Start.Cands.Any(c => questAreas.Contains(c.Area))).Select(q => q.Id)).ToHashSet();
+            var roots = doneBy.Concat(carriedIn).Concat(model.Quests.Values.Where(q => !inSet.Contains(q.Id) && Starter(q)).Select(q => q.Id)).ToHashSet();
             chain = new HashSet<int>();
             // another race's version of a quest the guides do ("Call of Earth" from Kodo Rock for tauren, from Spirit Rock for
             // orcs and trolls): the same name, after the same quest, and neither needs the other
@@ -460,12 +573,19 @@ public static class Filler
             // where they go: their givers, hand-ins and objectives; a model with those areas linked
             int had = extra.Count;
             foreach (int id in chain) { var r = data.Quests[id]; AddSpawns(r.StartNpcs.Concat(r.EndNpcs), r.StartObjects.Concat(r.EndObjects)); }
-            foreach (var q in model.Quests.Values.Where(q => !inSet.Contains(q.Id) && (chain.Contains(q.Id) || q.Start != null && q.Start.Cands.Any(c => questAreas.Contains(c.Area)))))
+            foreach (var q in model.Quests.Values.Where(q => !inSet.Contains(q.Id) && (chain.Contains(q.Id) || Starter(q))))
             {
                 if (q.Carried) AddSpawns(q.Row.EndNpcs, q.Row.EndObjects);
+                if (q.Arrival) AddSpawns(q.Row.StartNpcs, q.Row.StartObjects);     // picked up elsewhere: its giver's area too
                 foreach (var o in q.Unrouted) if (o.Elsewhere != null && data.FindArea(o.Elsewhere) is { } ea) AddArea(ea.Id);
             }
             if (extra.Count == had) break;
+        }
+        // what the zone model itself left out (a level it cannot reach, a profession, ...): for the not-covered list
+        foreach (var (id, why) in model.Excluded.Select(x => (x.Key, x.Value)).Concat(model.Later.Select(x => (x.Key, x.Value.Why))))
+        {
+            if (!run.ModelWhy.TryGetValue(id, out var mw)) run.ModelWhy[id] = mw = new();
+            mw.Add((g, why));
         }
         var chainAreas = extra.Where(id => !run.Visits[gi].Contains(id)).Select(id => data.Areas[id].Name).OrderBy(n => n).ToList();
         if (chainAreas.Count > 0) g.Report.Add($"  Quest chains followed into: {string.Join(", ", chainAreas)}");
@@ -506,7 +626,8 @@ public static class Filler
             if (inSet.Contains(q.Id) && !carried) continue;
             bool inChain = chain.Contains(q.Id);
             // a quest only starts a chain where this guide quests; one that follows another can be picked up anywhere
-            if (!inChain && !carried && (q.Start == null || q.Start.Cands.All(c => !questAreas.Contains(c.Area)) || q.Level < lo)) continue;
+            if (!inChain && !carried && !Starter(q)) continue;
+            if (!inChain && !carried && !StartsHere(q) && !ForUs(q.Row)) continue;   // another class's or race's quest that only ends here
             int alt = q.PreAll.Concat(q.PreAny).FirstOrDefault(alternatives.ContainsKey);
             string? why = theirs.Contains(q.Id) ? $"the guides do it for the {(faction == "Horde" ? "Alliance" : "Horde")} only"
                 : alternatives.ContainsKey(q.Id) ? $"another race's version of {QN(alternatives[q.Id])}, which the guides do"
@@ -614,7 +735,9 @@ public static class Filler
         foreach (var (q, ow) in openCands.OrderBy(o => o.Q.Level).ThenBy(o => o.Q.Id))
         {
             if (inSet.Contains(q.Id)) continue;
-            string? why = TryPlace(q, model, nodes, gi, g, turnedIn, placedHere, rejected, questAreas, visitedIdx, maxDetour, data, PlaceMode.PickupOnly, out var done);
+            // only on the way (where the guide or a trip fill added goes): no long trip just to pick up a quest it cannot finish
+            string? why = TryPlace(q, model, nodes, gi, g, turnedIn, placedHere, rejected, questAreas, visitedIdx, Math.Min(maxDetour, OpenPickupYards), data, PlaceMode.PickupOnly, out var done);
+            if (why != null && why.StartsWith("too far")) why = $"its giver is off the route (more than {OpenPickupYards} yd for a pickup only)";
             if (why != null) { left.Add(Line(q, $"{ow}; and {why}")); rejected[q.Id] = why; continue; }
             run.Open[q.Id] = new OpenQuest { From = gi, Why = ow, Name = q.Name, Tag = q.Tag, Level = q.Level };
             inSet.Add(q.Id);
@@ -629,6 +752,8 @@ public static class Filler
         }
         g.Report.Add($"  Added ({added.Count}):");
         g.Report.AddRange(added.Count > 0 ? added.Select(a => "    " + a) : new[] { "    none" });
+        foreach (var l in left)
+            if (Regex.Match(l, @"\[(\d+)\][^:]*: (.*)$") is { Success: true } lm) run.LeftWhy.TryAdd(int.Parse(lm.Groups[1].Value), (g.Name, lm.Groups[2].Value));
         g.Report.Add($"  Left out ({left.Count}):");
         g.Report.AddRange(left.Count > 0 ? left.Select(a => "    " + a) : new[] { "    none" });
         int mpAdded = missingLines.Count(l => l.Contains(": pickup "));
@@ -836,6 +961,7 @@ public static class Filler
     /// why it could not, or null. Gap i is between node i-1 and node i; gap 0 (before the guide's first step) is not used.
     /// </summary>
     enum PlaceMode { Whole, PickupOnly, Finish, MissingPickup }
+    const int OpenPickupYards = 500;             // a quest fill can only pick up, not finish: its pickup adds at most this much walking
     const int CarryLevels = 3;                   // a quest picked up to finish later: the later guide starts at most this far above its level
 
     static string? TryPlace(Quest q, ZoneModel m, List<Node> nodes, int gi, Guide g, Dictionary<int, (int Guide, int Step)> turnedIn,

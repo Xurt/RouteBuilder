@@ -264,8 +264,10 @@ is add the quests the set misses:
   races cannot be) can take. Prerequisites count only when a guide leading to this one (through `#next`) hands
   them in, not a starter guide for another race that ends in the same place.
 * **What counts as missed.** No guide of that faction in the folder picks it up, does or hands it in, and it is
-  either a **starter**, picked up in the zones the guide does objectives in (never the capital cities) at a
-  level inside the guide's range (from its name), or a **follow-up**: next in the chain of a quest the guide or
+  either a **starter**, at a level inside the guide's range (from its name), picked up in the zones the guide
+  does objectives in (never the capital cities) or picked up elsewhere and handed in where the guide quests or
+  goes, with objectives or a quest after it (the Undead paladins' "Diplomatic Incident" from Tirisfal Glades,
+  handed in at the Sepulcher), or a **follow-up**: next in the chain of a quest the guide or
   the guides before it do, or one fill adds. A follow-up can be anywhere on the same continent: other zones,
   cities, wherever the chain goes. Elite quests (an elite, rare or boss target: group quests), dungeon quests,
   quests started from an item, quests that cannot be taken with one the set does, breadcrumbs to a quest the
@@ -304,8 +306,15 @@ is add the quests the set misses:
   part of it on another continent or where the database has no spawn, or the guide never gets you high enough
   for its objectives) still gets its pickup, after everything else. A step at the end of the guide lists those
   quests with the reason, one checkbox each (tagged for its class or race). Later guides on the same `#next`
-  path finish them when they can, and the list then says where. Not for quests started from an item, timed
+  path finish them when they can, and the list then says where. Such a pickup only goes in on the way: at most
+  500 yd of extra walking. Not for quests started from an item, timed
   quests, escorts or elite ones.
+* **Not covered.** Next to the guides, `Not covered (Horde).txt` and `Not covered (Alliance).txt` list every
+  quest of that faction up to the guides' top level that no guide does, even after fill, by zone and level,
+  each with why: what the guide that looked at it says, what the zone model of the guide at its level and for
+  its race said, or why no guide looked at it ("picked up in Silverpine Forest at level 11; the guides there
+  are 22-24", "a dungeon or battleground quest", "needs a profession skill", "starts from an item"). For adding
+  by hand. Seasonal, repeatable and helper quests are only counted. `--faction Horde` writes only the Horde one.
 * **Layout.** Every line inside a step is written indented by four spaces; `step` lines and the guide's header
   lines are at the margin.
 * **Timed quests and escorts.** Nothing new goes in while a timed quest or an escort the guide does is under
