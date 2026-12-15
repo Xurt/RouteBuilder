@@ -313,7 +313,9 @@ is add the quests the set misses:
   writes `Missing steps (Horde).txt` (and Alliance) into `--out` (default `report`), guide by guide in route order:
   quests with no `.accept` (with the step the pickup would go after, or why not), no `.turnin` (with the hand-in NPC),
   no `.complete` for their objectives (or for some of them: `.complete 1234,2`; `.collect item,count,quest` counts),
-  handed in before they are picked up, and the new quests that fit the guide with where each step would go. Plus the
+  handed in before they are picked up, and the new quests that fit the guide with where each step would go, then
+  the RXP steps themselves (`.accept`, `.complete`, `.turnin`, with `.goto` and quest text), grouped by the step they
+  go after, ready to paste. Plus the
   `Not covered` list. For adding by hand, keeping your guides exactly as you wrote them.
 * **Not covered.** Next to the guides, `Not covered (Horde).txt` and `Not covered (Alliance).txt` list every
   quest of that faction up to the guides' top level that no guide does, even after fill, by zone and level,
