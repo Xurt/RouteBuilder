@@ -21,6 +21,8 @@ public static class Filler
         public int Line, No;                     // index of its "step" line in the guide body, and its number (1 = first)
         public string Tag = "";
         public bool Along, Hidden;               // #completewith (done as you go), #hidewindow (a label only)
+        public bool Optional;                    // #optional: shown only when its checks say so
+        public List<int> Abandons = new();       // .abandon: quests the guide drops on purpose
         public bool Dungeon;                     // shown only to players who chose (or did not choose) a dungeon: ".dungeon WC", ".dungeon !WC"
         public AreaInfo? Area; public Pt Pos; public bool HasPos, PlainPos;
         public List<int> Accepts = new(), TurnIns = new(); public List<int> Completes = new();
@@ -196,6 +198,8 @@ public static class Filler
             if (cur == null) continue;
             if (bare.StartsWith("#completewith")) cur.Along = true;
             else if (bare.StartsWith("#hidewindow")) cur.Hidden = true;
+            else if (bare.StartsWith("#optional")) cur.Optional = true;
+            else if (Regex.Match(bare, @"^\.abandon\s+(\d+)") is { Success: true } ab) cur.Abandons.Add(int.Parse(ab.Groups[1].Value));
             else if (bare.StartsWith(".dungeon")) { cur.Dungeon = true; cur.XpLevel = null; }
             else if (bare.StartsWith(">>") && cur.Text.Length == 0) cur.Text = Regex.Replace(bare[2..], @"\|cRXP_[A-Z]+_|\|c[0-9A-Fa-f]{8}|\|r|\|T[^|]*\|t", "").Trim();
             var gm = GotoRx.Match(bare);
@@ -269,6 +273,28 @@ public static class Filler
         // quests a guide written for both factions does only for the other one are that faction's, not missed here
         var theirs = order.SelectMany(g => g.OtherSide).Where(q => !inSet.Contains(q)).ToHashSet();
         var run = new FactionRun { Order = order, Visits = order.Select(g => Visited(g, data)).ToList() };
+        // quests the guides do or hand in but never pick up: a pickup in front of the first step that needs it
+        var accepted = order.SelectMany(g => g.Steps).SelectMany(s => s.Accepts).ToHashSet();
+        var dropped = order.SelectMany(g => g.Steps).SelectMany(s => s.Abandons).ToHashSet();      // left out on purpose
+        var everyone = Game.Races(faction).SelectMany(r => Game.Classes.Where(c => Game.Exists(r.Name, c.Name)).Select(c => (r.Name, c.Name))).ToList();
+        // a step someone does: not "<< skip", and not one that only shows when its checks say so
+        bool Counts(SrcStep x) => !x.Optional && (x.Tag.Length == 0 || everyone.Any(rc => Verifier.Applies(x.Tag, rc.Item1, rc.Item2, faction)));
+        for (int gi = 0; gi < order.Count; gi++)
+            foreach (var st in order[gi].Steps)
+                foreach (int q in st.Completes.Concat(st.TurnIns))
+                {
+                    if (accepted.Contains(q) || dropped.Contains(q) || run.Missing.ContainsKey(q) || !Counts(st)) continue;
+                    var uses = order.SelectMany(g => g.Steps).Where(x => (x.Completes.Contains(q) || x.TurnIns.Contains(q)) && Counts(x)).ToList();
+                    if (uses.All(x => x.Dungeon)) continue;     // a dungeon's own quests: picked up in the dungeon
+                    var tags = uses.Select(x => x.Tag).Distinct().ToList();
+                    // one the guides pick up under the same name: another version of it (The Ashenvale Hunt 6382 / 6383), or a
+                    // wrong ID in the guide; reported, not picked up a second time
+                    string? nm = data.Quests.GetValueOrDefault(q)?.Name;
+                    var qr = data.Quests.GetValueOrDefault(q);
+                    int same = nm == null || qr == null ? 0 : accepted.FirstOrDefault(a => a != q && data.Quests.GetValueOrDefault(a) is { } ar && ar.Name == nm
+                        && !ar.PreGroup.Concat(ar.PreSingle).Contains(q) && !qr.PreGroup.Concat(qr.PreSingle).Contains(a) && ar.NextInChain != q && qr.NextInChain != a);
+                    run.Missing[q] = new MissingPickup { Guide = gi, Step = st, Tag = tags.Count == 1 && tags[0].Length > 0 ? tags[0] : null, SameAs = same };
+                }
         foreach (var q in order.SelectMany(g => g.Steps).SelectMany(s => s.TurnIns).Distinct())
             if (order.SelectMany(g => g.Steps).Where(s => s.TurnIns.Contains(q)).All(s => s.Tag.Length > 0 || s.Dungeon)) run.SomeOnly.Add(q);
         for (int gi = 0; gi < order.Count; gi++)
@@ -313,6 +339,9 @@ public static class Filler
     /// <summary>A quest fill picks up but cannot finish where it is picked up (its hand-in is on another continent, say).</summary>
     sealed class OpenQuest { public int From; public string Why = "", Name = "", Tag = ""; public int Level; public string? DoneIn; }
 
+    /// <summary>A quest the guides do or hand in but never pick up: the first step that needs it, and that step's tag.</summary>
+    sealed class MissingPickup { public int Guide; public SrcStep Step = null!; public string? Tag; public int SameAs; }
+
     /// <summary>What one faction's fill keeps across its guides.</summary>
     sealed class FactionRun
     {
@@ -322,6 +351,7 @@ public static class Filler
         public Dictionary<int, (int From, int To)> Carry = new();        // quest -> picked up in one guide, finished in a later one
         public HashSet<int> SomeOnly = new();                            // quests the set hands in only on steps for some characters
         public Dictionary<int, OpenQuest> Open = new();                  // picked up, but no guide so far could finish it
+        public Dictionary<int, MissingPickup> Missing = new();           // done or handed in by the guides, never picked up
     }
 
     /// <summary>Text for a guide line: nothing that RestedXP reads as a tag or a command.</summary>
@@ -350,6 +380,7 @@ public static class Filler
     {
         public SrcStep? Src; public AreaInfo? Area; public Pt Pos; public bool HasPos; public double Level;
         public RouteTask? Task; public Cand? Cand; public Quest? Q;
+        public string? Tag;                      // a new step's tag when it is not the quest's own (a pickup the guides do only "<< Hunter")
         public string? NoGap;                    // a source step no new step may go in front of, and why
         public bool Dead;                        // a source step no character does ("<< skip")
     }
@@ -391,11 +422,13 @@ public static class Filler
             foreach (int o in objs) if (data.Objects.TryGetValue(o, out var oo)) foreach (int k in oo.Spawns.Keys) AddArea(k);
         }
         foreach (int v in run.Visits[gi]) AddArea(v);                     // the cities and zones the guide goes to anyway
+        var missingHere = run.Missing.Where(x => x.Value.Guide == gi).Select(x => x.Key).OrderBy(x => x).ToList();
+        foreach (int id in missingHere) if (data.Quests.TryGetValue(id, out var mr)) AddSpawns(mr.StartNpcs, mr.StartObjects);
 
         var fc = new FillCfg(); ZoneModel model = null!; HashSet<int> questAreas = new(), chain = new(); var alternatives = new Dictionary<int, int>();
         for (int pass = 0; pass < 4; pass++)
         {
-            model = BuildModel(data, faction, zoneSteps.Select(z => z.Area).ToList(), lo, hi, fc = new FillCfg(), extra.Select(id => data.Areas[id]).ToList());
+            model = BuildModel(data, faction, zoneSteps.Select(z => z.Area).ToList(), lo, hi, fc = new FillCfg(), extra.Select(id => data.Areas[id]).ToList(), missingHere);
             questAreas = new HashSet<int>();
             for (int i = 0; i < model.Areas.Count; i++) if (zoneSteps.Any(z => z.Area.Id == model.Areas[i].Id)) questAreas.Add(i);
             // the chains: starters (picked up in this guide's zones) and what follows them or what the guides do
@@ -555,6 +588,28 @@ public static class Filler
             if (run.Open.TryGetValue(q.Id, out var oq)) oq.DoneIn = g.Name;
         }
 
+        // the pickups the guides leave out: in front of the first step that needs the quest, wherever its giver is
+        var missingLines = new List<string>();
+        foreach (int id in missingHere)
+        {
+            var mp = run.Missing[id]; var row = data.Quests.GetValueOrDefault(id);
+            string name = $"{row?.Name ?? "?"} [{id}]";
+            var q = model.Quests.GetValueOrDefault(id);
+            string? why = row == null ? "not in the database"
+                : mp.SameAs != 0 ? $"the guides pick up {QN(mp.SameAs)} with the same name: another version of it, or a wrong quest ID in the guide (check)"
+                : row.StartItems.Count > 0 || q?.StartItem != null ? $"starts from an item ({data.Items.GetValueOrDefault(q?.StartItem?.Item ?? row.StartItems[0])?.Name ?? "an item"}); it is picked up by using that"
+                : q == null ? "its giver is not on this guide's continent, or the database has no giver for it"
+                : q.Start == null || q.Arrival ? $"its giver is {(q.Origin != null ? "in " + q.Origin : "not in the database")}"
+                : null;
+            string? done = null;
+            if (why == null)
+            {
+                var before = nodes.FindIndex(n => n.Src == mp.Step);
+                why = TryPlace(q!, model, nodes, gi, g, turnedIn, placedHere, rejected, questAreas, visitedIdx, double.PositiveInfinity, data, PlaceMode.MissingPickup, out done, before, mp.Tag);
+            }
+            missingLines.Add(why == null ? done! : $"    {name}: {why} (first needed at step {mp.Step.No}: {Describe(mp.Step, data)})");
+        }
+
         // the quests that can only be picked up here: their pickups, after everything else
         foreach (var (q, ow) in openCands.OrderBy(o => o.Q.Level).ThenBy(o => o.Q.Id))
         {
@@ -566,12 +621,18 @@ public static class Filler
             added.Add(done + $"; not finished here: {ow} (listed at the end of the guide)");
         }
 
-        g.Added = added.Count;
+        g.Added = added.Count + missingLines.Count(l => l.Contains(": pickup "));
+        if (missingLines.Count > 0)
+        {
+            g.Report.Add($"  Pickup was missing ({missingLines.Count}): the guides do or hand in these but never pick them up");
+            g.Report.AddRange(missingLines.Select(l => l.StartsWith("    ") ? l : "    " + l));
+        }
         g.Report.Add($"  Added ({added.Count}):");
         g.Report.AddRange(added.Count > 0 ? added.Select(a => "    " + a) : new[] { "    none" });
         g.Report.Add($"  Left out ({left.Count}):");
         g.Report.AddRange(left.Count > 0 ? left.Select(a => "    " + a) : new[] { "    none" });
-        Console.WriteLine($"  {g.Name}: {added.Count} added, {left.Count} left out ({string.Join(", ", zoneSteps.Select(z => z.Area.Name))})");
+        int mpAdded = missingLines.Count(l => l.Contains(": pickup "));
+        Console.WriteLine($"  {g.Name}: {added.Count} added, {(mpAdded > 0 ? $"{mpAdded} missing pickup{(mpAdded == 1 ? "" : "s")} put in, " : "")}{left.Count} left out ({string.Join(", ", zoneSteps.Select(z => z.Area.Name))})");
 
         // the new steps, written in front of the source step that follows them
         var steps = new List<(int before, List<string> lines)>();
@@ -599,7 +660,7 @@ public static class Filler
     /// <summary>What the guide's zone files say about filling: the main zone's detour limit, and the quests their "include" lists force in.</summary>
     sealed class FillCfg { public double? MaxDetour; public string? DetourFile; public Dictionary<int, string> Forced = new(); }
 
-    static ZoneModel BuildModel(GameData data, string faction, List<AreaInfo> zones, int lo, int hi, FillCfg fc, List<AreaInfo>? extra = null)
+    static ZoneModel BuildModel(GameData data, string faction, List<AreaInfo> zones, int lo, int hi, FillCfg fc, List<AreaInfo>? extra = null, List<int>? alsoIn = null)
     {
         var main = zones[0];
         ZoneConfig cfg; bool own = false;
@@ -630,7 +691,7 @@ public static class Filler
             if (x.Id != main.Id && !links.Any(l => l.Area == x.Id.ToString() || data.FindArea(l.Area)?.Id == x.Id)) links.Add(new LinkedAreaFix { Area = x.Id.ToString() });
         // excluded wins over included, as in a build
         foreach (var k in cfg.Exclude.Keys) if (int.TryParse(k, out int ex)) { include.Remove(ex); fc.Forced.Remove(ex); }
-        cfg.LinkedAreas = links; cfg.MinLevel = lo - CarryLevels; cfg.MaxLevel = hi; cfg.Include = include.Distinct().ToList(); cfg.Steps = new(); cfg.Start = null; cfg.StartLevel = lo;
+        cfg.LinkedAreas = links; cfg.MinLevel = lo - CarryLevels; cfg.MaxLevel = hi; cfg.Include = include.Concat(alsoIn ?? new()).Distinct().ToList(); cfg.Steps = new(); cfg.Start = null; cfg.StartLevel = lo;
         var bo = new BuildOptions { Faction = faction, MinLevel = lo - CarryLevels, MaxLevel = hi, StartLevel = lo, NoHearth = true };
         try { return new ZoneModel(data, main, cfg, bo); }
         catch (InvalidOperationException e) when (own) { throw new InvalidOperationException($"zones/{main.Name}.json: {e.Message}"); }
@@ -774,12 +835,12 @@ public static class Filler
     /// Finds the cheapest gaps for a quest's pickup, objectives and hand-in (in that order) and puts them there. Returns
     /// why it could not, or null. Gap i is between node i-1 and node i; gap 0 (before the guide's first step) is not used.
     /// </summary>
-    enum PlaceMode { Whole, PickupOnly, Finish }
+    enum PlaceMode { Whole, PickupOnly, Finish, MissingPickup }
     const int CarryLevels = 3;                   // a quest picked up to finish later: the later guide starts at most this far above its level
 
     static string? TryPlace(Quest q, ZoneModel m, List<Node> nodes, int gi, Guide g, Dictionary<int, (int Guide, int Step)> turnedIn,
                             Dictionary<int, Node> placedHere, Dictionary<int, string> rejected, HashSet<int> questAreas, HashSet<int> visitedIdx,
-                            double maxDetour, GameData data, PlaceMode mode, out string? done)
+                            double maxDetour, GameData data, PlaceMode mode, out string? done, int before = -1, string? tag = null)
     {
         done = null;
         string QName(int p) => $"{data.Quests.GetValueOrDefault(p)?.Name ?? "?"} [{p}]";
@@ -875,20 +936,35 @@ public static class Filler
         // every place for the pickup; for each, the objectives and then the hand-in where they add least after it
         double bestTotal = double.PositiveInfinity; List<Node>? bestSeq = null; Node? bestAcc = null, bestTurn = null; List<Node> bestObjs = new();
         bool levelOk = false, timedCut = false;
-        if (mode == PlaceMode.PickupOnly)
+        if (mode is PlaceMode.PickupOnly or PlaceMode.MissingPickup)
         {
-            // just the pickup, where it adds least; the rest is for a later guide
-            for (int ga = Math.Max(1, minGap); ga <= nodes.Count; ga++)
+            // just the pickup, where it adds least; the rest is for a later guide (or, for a pickup the guides leave out,
+            // the guide's own steps: then before the first of them, at any level, as the guide does it there)
+            bool missing = mode == PlaceMode.MissingPickup;
+            int last = missing && before >= 0 ? before : nodes.Count;
+            // the giver right where the step that needs it is (the stone next to Ak'Zeloth): straight in front of that step,
+            // with its tag, whatever steps for some classes are around it
+            if (missing && before >= Math.Max(1, minGap) && nodes[before].Src is { HasPos: true } use
+                && acc!.Cands.FirstOrDefault(c => Same(m.Areas[c.Area], use.Area!) && Dist(m.Areas[c.Area], c.Pos, use.Area!, use.Pos) <= 60) is { } here)
+            {
+                var an = Make(acc, here, nodes[before - 1].Level); an.Tag = tag;
+                nodes.Insert(before, an);
+                done = Line(q, $"pickup {Where(an)}; right where the guide first needs it");
+                return null;
+            }
+            for (int ga = Math.Max(1, minGap); ga <= last; ga++)
             {
                 double lvl = nodes[ga - 1].Level;
-                if (!AccOk(lvl, null!)) continue;
+                if (!missing && !AccOk(lvl, null!)) continue;
                 levelOk = true;
-                var (_, ac, total) = Best(nodes, acc!, ga, ga, AccOk);
-                if (ac == null || total >= bestTotal) continue;
-                var seq = new List<Node>(nodes); var an = Make(acc!, ac, lvl); seq.Insert(ga, an);
+                var (_, ac, total) = Best(nodes, acc!, ga, ga, missing ? (_, _) => true : AccOk);
+                // a missing pickup: of equally good places, the one nearest the step that needs it
+                if (ac == null || (missing ? total > bestTotal : total >= bestTotal)) continue;
+                var seq = new List<Node>(nodes); var an = Make(acc!, ac, lvl); an.Tag = tag; seq.Insert(ga, an);
                 bestTotal = total; bestSeq = seq; bestAcc = an;
             }
-            if (bestSeq == null) return !levelOk ? $"needs level {q.Req}; this guide reaches about {nodes.Max(x => x.Level):0.0}" : "no place in the route for its pickup";
+            if (bestSeq == null && missing && minGap > last) return "a quest it needs is handed in only after that step";
+            if (bestSeq == null) return !levelOk ? $"needs level {q.Req}; this guide reaches about {nodes.Max(x => x.Level):0.0}" : "no place in the route before it for its pickup";
             if (bestTotal > maxDetour) return $"too far off the route: about {bestTotal:0} yd of extra walking (the limit is {maxDetour:0} yd: --max-detour, or fillMaxDetour in the zone file)";
             nodes.Clear(); nodes.AddRange(bestSeq);
             done = Line(q, $"pickup {Where(bestAcc!)}; about {Math.Max(0, bestTotal):0} yd of extra walking");
@@ -964,7 +1040,7 @@ public static class Filler
     // ------------------------------------------------------------------ writing the new steps
     static bool SameStop(Node a, Node b) =>
         a.Task!.Kind is TaskKind.Accept or TaskKind.TurnIn && b.Task!.Kind is TaskKind.Accept or TaskKind.TurnIn
-        && a.Task.Ent == b.Task.Ent && a.Task.Tag == b.Task.Tag && a.Cand == b.Cand;
+        && a.Task.Ent == b.Task.Ent && (a.Tag ?? a.Task.Tag) == (b.Tag ?? b.Task.Tag) && a.Cand == b.Cand;
 
     static string GotoLine(AreaInfo a, Pt world, bool hidden = false)
     {
@@ -974,7 +1050,7 @@ public static class Filler
 
     static List<string> Render(List<Node> stop, ZoneModel m, GameData data, Dictionary<int, (int Guide, int Step)> turnedIn, int gi, string side, HashSet<int> someOnly)
     {
-        var o = new List<string>(); var t0 = stop[0].Task!; string tag = t0.Tag;
+        var o = new List<string>(); var t0 = stop[0].Task!; string tag = stop[0].Tag ?? t0.Tag;
         // in a guide shared by both factions every new step says whose it is ("Warrior/Rogue" -> "Warrior Horde/Rogue Horde")
         if (side.Length > 0) tag = tag.Length == 0 ? side : string.Join("/", tag.Split('/').Select(a => a.Trim() + " " + side));
         o.Add(tag.Length > 0 ? "step << " + tag : "step");

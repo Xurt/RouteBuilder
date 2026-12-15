@@ -292,6 +292,14 @@ is add the quests the set misses:
   (`.dungeon WC`, `.dungeon !WC`) are treated the same way, and do not count toward the guide's zones.
 * Guides written as `RegisterGuide([[ ... ]])` and as `RegisterGuide([=[ ... ]=])` are both read (by `fill`,
   RxpToLock and the build's `--rxp`). `fill` always writes them with `[[ ... ]]`.
+* **Missing pickups.** A quest the guides do or hand in (`.complete`, `.turnin`) but never pick up (`.accept`)
+  gets a pickup in front of the first step that needs it: right there when its giver is next to that step
+  (with that step's tag), otherwise where it adds least before it. The report lists these under "Pickup was
+  missing", with the reason when one cannot be put in: it starts from an item, its giver is out of reach, a
+  quest it needs is not done first, or the guides pick up a quest with the same name (another version of it,
+  or a wrong quest ID in the guide: worth a look). Steps marked `#optional` or `<< skip`, dungeon steps, and
+  quests the guides `.abandon` do not count. Run fill on the whole folder: a quest picked up in a guide that
+  is not in it looks like a missing pickup.
 * **Picked up, not finished.** A quest that would be added but cannot be finished in the guide (its hand-in or
   part of it on another continent or where the database has no spawn, or the guide never gets you high enough
   for its objectives) still gets its pickup, after everything else. A step at the end of the guide lists those
