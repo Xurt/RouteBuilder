@@ -26,6 +26,7 @@ public static class Filler
         public bool Dungeon;                     // shown only to players who chose (or did not choose) a dungeon: ".dungeon WC", ".dungeon !WC"
         public AreaInfo? Area; public Pt Pos; public bool HasPos, PlainPos;
         public List<int> Accepts = new(), TurnIns = new(); public List<int> Completes = new();
+        public List<(int Q, int Obj)> Objs = new();  // .complete quest,objective and .collect item,count,quest[,objective] (0: objective not given)
         public double? XpLevel;                  // a grind step (".xp 21+23750"): the level it gets you to
         public string Text = "";                 // its first ">>" line, for the report
     }
@@ -43,6 +44,7 @@ public static class Filler
         public List<string> Report = new();
         public HashSet<int> QuestZones = new();     // the zones fill looked for missed quests in (parent area IDs)
         public int Added;
+        public List<string> MissingLines = new(), AddedLines = new();   // fill's missing pickups and new quests, for --report-only
         public List<(int Before, List<string> Lines)> Inserts = new();   // new steps, by the body line they go in front of
     }
 
@@ -56,6 +58,8 @@ public static class Filler
 
     static readonly Regex GotoRx = new(@"^\.goto\s+([^,]+?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)((?:\s*,\s*-?\d+(?:\.\d+)?)*)", RegexOptions.Compiled);
     static readonly Regex CmdRx = new(@"^\.(accept|turnin|complete)\s+(\d+)", RegexOptions.Compiled);
+    static readonly Regex ObjRx = new(@"^\.complete\s+(\d+)(?:\s*,\s*(\d+))?", RegexOptions.Compiled);
+    static readonly Regex CollectRx = new(@"^\.collect\s+\d+\s*,\s*\d+\s*,\s*(\d+)(?:\s*,\s*(\d+))?", RegexOptions.Compiled);
     static readonly Regex XpRx = new(@"^\.xp\s+(\d+)(?:\s*\+\s*(\d+))?", RegexOptions.Compiled);
     static readonly Regex RangeRx = new(@"^\s*(\d+)\s*-\s*(\d+)(?!\d)", RegexOptions.Compiled);
 
@@ -71,11 +75,12 @@ public static class Filler
     {
         string from = (opt.GetValueOrDefault("from") ?? throw new InvalidOperationException("fill needs --from <folder of guide .lua files>")).Trim().TrimEnd('"');
         if (!Directory.Exists(from)) throw new InvalidOperationException($"--from: folder not found: {from}");
-        string outDir = opt.GetValueOrDefault("out", "filled");
+        string outDir = opt.GetValueOrDefault("out", opt.ContainsKey("report-only") ? "report" : "filled");
         if (Path.GetFullPath(outDir).TrimEnd(Path.DirectorySeparatorChar).Equals(Path.GetFullPath(from).TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("--out must be a different folder from --from (the guides there are kept as they are)");
         string groupBase = opt.GetValueOrDefault("group", "RouteBuilder Forever");
         double maxDetour = opt.TryGetValue("max-detour", out var md) ? Detour(md) ?? throw new InvalidOperationException("--max-detour must be a number of yards, or none (no limit)") : double.PositiveInfinity;
+        bool reportOnly = opt.ContainsKey("report-only");
         string? onlyFaction = opt.TryGetValue("faction", out var ff) ? ff.Equals("alliance", StringComparison.OrdinalIgnoreCase) ? "Alliance" : ff.Equals("horde", StringComparison.OrdinalIgnoreCase) ? "Horde" : throw new InvalidOperationException("--faction must be Horde or Alliance") : null;
 
         var files = new List<SrcFile>();
@@ -89,16 +94,34 @@ public static class Filler
         foreach (var g in guides.Where(g => g.Faction == "")) Console.WriteLine($"  {g.Name} ({Path.GetFileName(g.File)}): no << Horde / << Alliance line and no lines tagged with a faction, left as it is");
         Console.WriteLine($"{guides.Count} guides in {files.Count} files: {guides.Count(g => g.Faction == "Horde")} Horde, {guides.Count(g => g.Faction == "Alliance")} Alliance");
 
-        var notCovered = new Dictionary<string, List<string>>();
+        var notCovered = new Dictionary<string, List<string>>(); var missing = new Dictionary<string, List<string>>();
         foreach (var faction in new[] { "Horde", "Alliance" })
         {
             if (onlyFaction != null && faction != onlyFaction) continue;
             var mine = guides.Where(g => g.Faction == faction).ToList();
             if (mine.Count == 0) continue;
-            notCovered[faction] = FillFaction(data, faction, mine, maxDetour);
+            (notCovered[faction], missing[faction]) = FillFaction(data, faction, mine, maxDetour);
         }
 
         Directory.CreateDirectory(outDir);
+        if (reportOnly)
+        {
+            Console.WriteLine();
+            foreach (var (faction, lines) in missing)
+            {
+                string name = $"Missing steps ({faction}).txt";
+                File.WriteAllLines(Path.Combine(outDir, name), lines);
+                Console.WriteLine($"{faction}: {lines.Count(l => l.StartsWith("      Lvl") || l.StartsWith("      ") && l.Contains(" ["))} missing steps and new quests: see {name}");
+            }
+            foreach (var (faction, lines) in notCovered)
+            {
+                string name = $"Not covered ({faction}).txt";
+                File.WriteAllLines(Path.Combine(outDir, name), lines);
+                Console.WriteLine($"{faction}: {lines.Count(l => l.StartsWith("    Lvl"))} quests no guide does, and fill would not add: see {name}");
+            }
+            Console.WriteLine($"Nothing else written: your guides are as they were. Reports in {Path.GetFullPath(outDir)}");
+            return 0;
+        }
         int total = 0;
         foreach (var f in files)
         {
@@ -227,6 +250,8 @@ public static class Filler
                 int q = int.Parse(cm.Groups[2].Value);
                 (cm.Groups[1].Value switch { "accept" => cur.Accepts, "turnin" => cur.TurnIns, _ => cur.Completes }).Add(q);
             }
+            if ((ObjRx.Match(bare) is { Success: true } om2 ? om2 : CollectRx.Match(bare)) is { Success: true } ob && int.Parse(ob.Groups[1].Value) > 0)
+                cur.Objs.Add((int.Parse(ob.Groups[1].Value), ob.Groups[2].Success ? int.Parse(ob.Groups[2].Value) : 0));
             var xm = XpRx.Match(bare);
             if (xm.Success && tag.Length == 0 && cur.Tag.Length == 0 && !cur.Dungeon)
             {
@@ -256,7 +281,7 @@ public static class Filler
         return order;
     }
 
-    static List<string> FillFaction(GameData data, string faction, List<Guide> guides, double maxDetour)
+    static (List<string> NotCovered, List<string> Missing) FillFaction(GameData data, string faction, List<Guide> guides, double maxDetour)
     {
         var notes = new List<string>();
         var order = Chain(guides, notes);
@@ -342,7 +367,127 @@ public static class Filler
         // a quest picked up to be finished in a later guide that could not finish it after all
         foreach (var (q, c) in run.Carry.Where(c => !run.AddedIn.ContainsKey(c.Key)))
             order[c.From].Report.Add($"  Note: {data.Quests.GetValueOrDefault(q)?.Name ?? "?"} [{q}] is picked up here to be finished in {order[c.To].Name}, which could not fit it; finish it yourself or drop it.");
-        return NotCovered(data, faction, order, inSet, run);
+        return (NotCovered(data, faction, order, inSet, run), MissingSteps(data, faction, order, Counts));
+    }
+
+    /// <summary>
+    /// For --report-only: per guide, in route order, the quest steps the guides leave out (a quest done or handed in but never
+    /// picked up, picked up but never handed in, handed in with no step for its objectives, handed in before it is picked up),
+    /// and the quests fill would add, with where. For adding by hand; the guides are not written.
+    /// </summary>
+    static List<string> MissingSteps(GameData data, string faction, List<Guide> order, Func<SrcStep, bool> counts)
+    {
+        var all = order.SelectMany(g => g.Steps).ToList();
+        var accepted = all.SelectMany(s => s.Accepts).ToHashSet();
+        var handedIn = all.SelectMany(s => s.TurnIns).ToHashSet();
+        var dropped = all.SelectMany(s => s.Abandons).ToHashSet();
+        var objs = new Dictionary<int, HashSet<int>>();
+        foreach (var (q, k) in all.SelectMany(s => s.Objs)) { if (!objs.TryGetValue(q, out var ks)) objs[q] = ks = new(); ks.Add(k); }
+        string AreaName(int id) => data.Areas.GetValueOrDefault(data.Parent(id))?.Name ?? data.Areas.GetValueOrDefault(id)?.Name ?? $"area {id}";
+        string Npc(int id) => data.Npcs.TryGetValue(id, out var n) ? n.Name + (n.Spawns.Count > 0 ? $" ({AreaName(n.Spawns.Keys.First())})" : "") : $"NPC {id}";
+        string Obj(int id) => data.Objects.TryGetValue(id, out var o) ? o.Name + (o.Spawns.Count > 0 ? $" ({AreaName(o.Spawns.Keys.First())})" : "") : $"object {id}";
+        string Head(int q, string tag)
+        {
+            var r = data.Quests.GetValueOrDefault(q);
+            return $"Lvl {(r?.Level ?? 0),-2} {r?.Name ?? "?"} [{q}]{(tag.Length > 0 ? " (" + tag + ")" : "")}";
+        }
+        // what a quest asks for, in the quest log's terms
+        List<string> Goals(QuestRow r)
+        {
+            var o = new List<string>();
+            foreach (var (id, t) in r.KillNpcs) o.Add(t ?? (data.Npcs.GetValueOrDefault(id) is { } n ? (n.FriendlyTo(faction) ? "talk to " : "kill ") + n.Name : $"NPC {id}"));
+            foreach (var (id, t) in r.UseObjects) o.Add(t ?? data.Objects.GetValueOrDefault(id)?.Name ?? $"object {id}");
+            foreach (var (id, t) in r.NeedItems) if (id != r.SourceItem) o.Add(t ?? data.Items.GetValueOrDefault(id)?.Name ?? $"item {id}");
+            foreach (var (ids, t) in r.KillCredits) o.Add(t ?? "kill " + (data.Npcs.GetValueOrDefault(ids.FirstOrDefault())?.Name ?? "?"));
+            return o;
+        }
+        // where the guides pick a quest up: (guide, step)
+        var pickups = new Dictionary<int, List<(int G, int S)>>();
+        for (int gi = 0; gi < order.Count; gi++)
+            foreach (var st in order[gi].Steps)
+                foreach (int q in st.Accepts) { if (!pickups.TryGetValue(q, out var l)) pickups[q] = l = new(); l.Add((gi, st.No)); }
+
+        int nAccept = 0, nTurnin = 0, nObj = 0, nOrder = 0, nNew = 0;
+        var o = new List<string>
+        {
+            $"Missing quest steps in the {faction} guides, and the quests fill would add, guide by guide in route order. Nothing was written to the guides.",
+            "Step numbers are the guide's own (1 = its first step); \"after step N\" means right after that step.",
+            ""
+        };
+        var seenTurnin = new HashSet<int>(); var seenObj = new HashSet<int>(); var seenOrder = new HashSet<int>();
+        for (int gi = 0; gi < order.Count; gi++)
+        {
+            var g = order[gi]; var sec = new List<string>();
+            var before = Ancestors(order, gi);
+            void Part(string title, List<string> lines) { if (lines.Count == 0) return; sec.Add($"  {title} ({lines.Count}):"); sec.AddRange(lines.Select(l => "      " + l)); }
+
+            // no .accept: fill's own list (with where the pickup goes, or why it cannot)
+            Part("No .accept (the guides do or hand these in, but never pick them up)", g.MissingLines);
+            nAccept += g.MissingLines.Count;
+
+            // no .turnin: picked up here and handed in by no guide
+            var noTurn = new List<string>();
+            foreach (var st in g.Steps.Where(counts))
+                foreach (int q in st.Accepts)
+                {
+                    if (handedIn.Contains(q) || dropped.Contains(q) || !seenTurnin.Add(q)) continue;
+                    var r = data.Quests.GetValueOrDefault(q);
+                    string to = r == null ? "not in the database" : r.EndNpcs.Count > 0 ? Npc(r.EndNpcs[0]) : r.EndObjects.Count > 0 ? Obj(r.EndObjects[0]) : "no hand-in in the database";
+                    noTurn.Add($"{Head(q, st.Tag)}: picked up at step {st.No} ({Describe(st, data)}); hand-in: {to}");
+                }
+            Part("No .turnin (picked up here, handed in by no guide, not abandoned)", noTurn);
+            nTurnin += noTurn.Count;
+
+            // no .complete: handed in here, has objectives, and no guide has a step for them (or for some of them)
+            var noObj = new List<string>();
+            foreach (var st in g.Steps.Where(counts))
+                foreach (int q in st.TurnIns)
+                {
+                    if (!data.Quests.TryGetValue(q, out var r) || seenObj.Contains(q)) continue;
+                    var goals = Goals(r);
+                    if (goals.Count == 0) continue;
+                    var have = objs.GetValueOrDefault(q);
+                    string? why = null;
+                    if (have == null) why = "no .complete for it in any guide";
+                    else if (!have.Contains(0))
+                    {
+                        var miss = Enumerable.Range(1, goals.Count).Where(k => !have.Contains(k)).ToList();
+                        if (miss.Count > 0 && miss.Count < goals.Count) why = $"no .complete for objective {string.Join(", ", miss)} of {goals.Count}";
+                    }
+                    if (why == null) continue;
+                    seenObj.Add(q);
+                    noObj.Add($"{Head(q, st.Tag)}: handed in at step {st.No}; {why} ({string.Join("; ", goals)})");
+                }
+            Part("No .complete (handed in here, but no step for its objectives)", noObj);
+            nObj += noObj.Count;
+
+            // handed in before it is picked up: no pickup earlier in this guide or in a guide that leads here
+            var early = new List<string>();
+            foreach (var st in g.Steps.Where(counts))
+                foreach (int q in st.TurnIns)
+                {
+                    if (!pickups.TryGetValue(q, out var at) || seenOrder.Contains(q)) continue;
+                    // earlier: in this guide, in one that leads here (#next), or in a lower-level guide (a gap in the #next chain)
+                    if (at.Any(p => p.G == gi && p.S <= st.No || before.Contains(p.G) || p.G != gi && order[p.G].Hi is int ph && g.Lo is int gl && ph <= gl)) continue;
+                    seenOrder.Add(q);
+                    var first = at.OrderBy(p => p.G == gi ? 0 : 1).ThenBy(p => p.G).ThenBy(p => p.S).First();
+                    early.Add($"{Head(q, st.Tag)}: handed in at step {st.No}, picked up at step {first.S}{(first.G == gi ? "" : " of " + order[first.G].Name)}");
+                }
+            Part("Handed in before it is picked up", early);
+            nOrder += early.Count;
+
+            // what fill would add
+            Part("New quests that fit this guide (what fill would add, and where)", g.AddedLines);
+            nNew += g.AddedLines.Count;
+
+            if (sec.Count == 0) continue;
+            o.Add($"{g.Name}   ({Path.GetFileName(g.File)})");
+            o.AddRange(sec);
+            o.Add("");
+        }
+        o.Add($"Totals: {nAccept} with no .accept, {nTurnin} with no .turnin, {nObj} with no .complete, {nOrder} handed in before picked up, {nNew} new quests.");
+        o.Add($"Quests no guide does and fill would not add either are in \"Not covered ({faction}).txt\".");
+        return o;
     }
 
     /// <summary>
@@ -714,7 +859,7 @@ public static class Filler
         foreach (int id in missingHere)
         {
             var mp = run.Missing[id]; var row = data.Quests.GetValueOrDefault(id);
-            string name = $"{row?.Name ?? "?"} [{id}]";
+            string name = row != null ? $"Lvl {row.Level,-2} {row.Name} [{id}]" : $"? [{id}]";
             var q = model.Quests.GetValueOrDefault(id);
             string? why = row == null ? "not in the database"
                 : mp.SameAs != 0 ? $"the guides pick up {QN(mp.SameAs)} with the same name: another version of it, or a wrong quest ID in the guide (check)"
@@ -745,6 +890,7 @@ public static class Filler
         }
 
         g.Added = added.Count + missingLines.Count(l => l.Contains(": pickup "));
+        g.MissingLines = missingLines.Select(l => l.Trim()).ToList(); g.AddedLines = added.ToList();
         if (missingLines.Count > 0)
         {
             g.Report.Add($"  Pickup was missing ({missingLines.Count}): the guides do or hand in these but never pick them up");
