@@ -51,6 +51,17 @@ public static class Program
               --report-only          write no guides: list the missing .accept / .turnin / .complete steps and the new
                                      quests that fit, guide by guide, in "Missing steps (<faction>).txt" (default out: report)
 
+          RouteBuilder sticky --from <folder> [--out <folder>] [--until-done]
+              Keeps quests that start from a dropped item on screen until you leave the area. A "#completewith next"
+              pickup step closes as soon as the next step is done, so if that quest's objectives finish before the item
+              drops, the quest is gone from the guide. Each such step gets "#sticky" and "#completewith" the hand-in of
+              the quest you are doing meanwhile (labelled if needed), and so do the dropped quest's own steps before
+              that point. So does an as-you-go objective step (#completewith next with .complete / .collect for a quest)
+              that no later step does again before the quest's hand-in: sticky until that hand-in.
+              --until-done: plain #sticky instead, no end label: each stays on screen until done or the guide ends
+              (skip it by hand if it will not happen), also when the quest is handed in in a later guide.
+              Copies every guide to --out (default: sticky) with sticky.report.txt; --from is not changed.
+
           RouteBuilder link [--out <folder>]
               Suggests where to go next. Each build saves a summary next to its guide (.meta.json); this reads
               them all and writes into every guide the zones that suit its end level best (and those for each
@@ -69,7 +80,7 @@ public static class Program
         {
             if (!argv[i].StartsWith("--")) { Console.Error.WriteLine($"Unexpected argument: {argv[i]}"); return 2; }
             string key = argv[i][2..];
-            if (key is "no-hearth" or "no-download" or "fresh" or "no-rxp-steps" or "no-quest-text" or "report-only") opt[key] = "1";
+            if (key is "no-hearth" or "no-download" or "fresh" or "no-rxp-steps" or "no-quest-text" or "report-only" or "until-done") opt[key] = "1";
             else if (i + 1 < argv.Length) opt[key] = argv[++i];
             else { Console.Error.WriteLine($"--{key} needs a value"); return 2; }
         }
@@ -88,6 +99,7 @@ public static class Program
                 case "build": return Build(data, opt);
                 case "link": return Linker.Run(opt.GetValueOrDefault("out", "guides"));
                 case "fill": return Filler.Run(GameData.Load(data), opt);
+                case "sticky": return Sticky.Run(opt);
                 default: Console.Error.WriteLine($"Unknown command '{argv[0]}'.\n"); Console.WriteLine(Help); return 2;
             }
         }

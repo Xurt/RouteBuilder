@@ -309,6 +309,21 @@ is add the quests the set misses:
   path finish them when they can, and the list then says where. Such a pickup only goes in on the way: at most
   500 yd of extra walking. Not for quests started from an item, timed
   quests, escorts or elite ones.
+* **Sticky drop quests** (`RouteBuilder sticky --from <guides> --out <folder>`, its own command, no QuestieDB
+  needed). A pickup step for a quest that starts from a dropped item (A Talking Head, Owatanka's Tailspike) is usually
+  `#completewith next`, so it closes as soon as the next step is done; if the quest you are killing those mobs for
+  finishes first, the dropped quest is gone from the guide. This makes each such step `#sticky` with `#completewith`
+  the step where that other quest is handed in (a `#label` is put on it if it has none), and does the same for the
+  dropped quest's own steps before that point (its hand-in at the Shallow Grave), so they still show if the item drops
+  late. The same goes for an "as you go" objective step (`#completewith next` with `.complete 818,2` or
+  `.collect item,count,818`) that no later step the guide waits on does again before the hand-in: it stays on screen
+  until that quest's own hand-in, so you do not reach the hand-in without the items and nothing saying where to get
+  them. Every guide is copied to `--out`; `sticky.report.txt` lists each change, and the steps it left as they were
+  (the quest is handed in in a later guide, so there is no step in this one to stop at).
+  With `--until-done` the steps get a plain `#sticky` instead, with no end label: each stays on screen until it is
+  done or the guide ends (skip it by hand if it is not going to happen), also when the quest is handed in in a later
+  guide, and the dropped quest's own steps anywhere later in the guide are made sticky too. For a guide that does as
+  many quests as it can.
 * **Report only.** `fill --report-only` writes no guides at all. It reads yours, works out the same things, and
   writes `Missing steps (Horde).txt` (and Alliance) into `--out` (default `report`), guide by guide in route order:
   quests with no `.accept` (with the step the pickup would go after, or why not), no `.turnin` (with the hand-in NPC),
