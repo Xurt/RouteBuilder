@@ -51,6 +51,13 @@ public static class Program
               --report-only          write no guides: list the missing .accept / .turnin / .complete steps and the new
                                      quests that fit, guide by guide, in "Missing steps (<faction>).txt" (default out: report)
 
+          RouteBuilder sticky --from <folder> [--out <folder>]
+              Keeps quests that start from a dropped item on screen until you leave the area. A "#completewith next"
+              pickup step closes as soon as the next step is done, so if that quest's objectives finish before the item
+              drops, the quest is gone from the guide. Each such step gets "#sticky" and "#completewith" the hand-in of
+              the quest you are doing meanwhile (labelled if needed), and so do the dropped quest's own steps before
+              that point. Copies every guide to --out (default: sticky) with sticky.report.txt; --from is not changed.
+
           RouteBuilder link [--out <folder>]
               Suggests where to go next. Each build saves a summary next to its guide (.meta.json); this reads
               them all and writes into every guide the zones that suit its end level best (and those for each
@@ -88,6 +95,7 @@ public static class Program
                 case "build": return Build(data, opt);
                 case "link": return Linker.Run(opt.GetValueOrDefault("out", "guides"));
                 case "fill": return Filler.Run(GameData.Load(data), opt);
+                case "sticky": return Sticky.Run(opt);
                 default: Console.Error.WriteLine($"Unknown command '{argv[0]}'.\n"); Console.WriteLine(Help); return 2;
             }
         }
