@@ -56,7 +56,9 @@ public static class Program
               pickup step closes as soon as the next step is done, so if that quest's objectives finish before the item
               drops, the quest is gone from the guide. Each such step gets "#sticky" and "#completewith" the hand-in of
               the quest you are doing meanwhile (labelled if needed), and so do the dropped quest's own steps before
-              that point. Copies every guide to --out (default: sticky) with sticky.report.txt; --from is not changed.
+              that point. So does an as-you-go objective step (#completewith next with .complete / .collect for a quest)
+              that no later step does again before the quest's hand-in: sticky until that hand-in.
+              Copies every guide to --out (default: sticky) with sticky.report.txt; --from is not changed.
 
           RouteBuilder link [--out <folder>]
               Suggests where to go next. Each build saves a summary next to its guide (.meta.json); this reads

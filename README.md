@@ -315,7 +315,11 @@ is add the quests the set misses:
   finishes first, the dropped quest is gone from the guide. This makes each such step `#sticky` with `#completewith`
   the step where that other quest is handed in (a `#label` is put on it if it has none), and does the same for the
   dropped quest's own steps before that point (its hand-in at the Shallow Grave), so they still show if the item drops
-  late. Every guide is copied to `--out`; `sticky.report.txt` lists each change.
+  late. The same goes for an "as you go" objective step (`#completewith next` with `.complete 818,2` or
+  `.collect item,count,818`) that no later step the guide waits on does again before the hand-in: it stays on screen
+  until that quest's own hand-in, so you do not reach the hand-in without the items and nothing saying where to get
+  them. Every guide is copied to `--out`; `sticky.report.txt` lists each change, and the steps it left as they were
+  (the quest is handed in in a later guide, so there is no step in this one to stop at).
 * **Report only.** `fill --report-only` writes no guides at all. It reads yours, works out the same things, and
   writes `Missing steps (Horde).txt` (and Alliance) into `--out` (default `report`), guide by guide in route order:
   quests with no `.accept` (with the step the pickup would go after, or why not), no `.turnin` (with the hand-in NPC),

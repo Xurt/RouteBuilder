@@ -21,6 +21,8 @@ public static class Sticky
     static readonly Regex TurninRx = new(@"^\.turnin\s+(\d+)\s*(?:>>\s*(.*))?", RegexOptions.Compiled);
     static readonly Regex OnQuestRx = new(@"^\.isOnQuest\s+([\d,\s]+)", RegexOptions.Compiled);
     static readonly Regex CollectRx = new(@"^\.collect\s+\d+\s*,\s*\d+\s*,\s*(\d+)", RegexOptions.Compiled);
+    static readonly Regex ObjRx = new(@"^\.complete\s+(\d+)(?:\s*,\s*(\d+))?", RegexOptions.Compiled);
+    static readonly Regex CollectFullRx = new(@"^\.collect\s+(\d+)\s*,\s*\d+\s*,\s*(\d+)(?:\s*,\s*(\d+))?", RegexOptions.Compiled);
     static readonly Regex LabelRx = new(@"^#label\s+(\S+)", RegexOptions.Compiled);
 
     sealed class Step
@@ -30,6 +32,17 @@ public static class Sticky
         public bool Tagged => Head.Contains("<<");
         public bool Has(string s) => Body.Any(b => b == s || b.StartsWith(s + " "));
         public IEnumerable<int> Ids(Regex rx) => Body.Select(b => rx.Match(b)).Where(m => m.Success).Select(m => int.Parse(m.Groups[1].Value));
+        /// <summary>Its quest objectives: (quest, objective number or 0, item or 0) from .complete and .collect ...,quest.</summary>
+        public List<(int Q, int Obj, int Item)> Goals()
+        {
+            var o = new List<(int, int, int)>();
+            foreach (var b in Body)
+                if (ObjRx.Match(b) is { Success: true } c) o.Add((int.Parse(c.Groups[1].Value), c.Groups[2].Success ? int.Parse(c.Groups[2].Value) : 0, 0));
+                else if (CollectFullRx.Match(b) is { Success: true } k && int.Parse(k.Groups[2].Value) > 0)
+                    o.Add((int.Parse(k.Groups[2].Value), k.Groups[3].Success ? int.Parse(k.Groups[3].Value) : 0, int.Parse(k.Groups[1].Value)));
+            return o;
+        }
+        public bool Along => Body.Any(b => b.StartsWith("#completewith"));
         public string? Label => Body.Select(b => LabelRx.Match(b)).FirstOrDefault(m => m.Success)?.Groups[1].Value;
         public string What()
         {
@@ -70,16 +83,17 @@ public static class Sticky
             fixes += n;
         }
         if (files == 0) throw new InvalidOperationException($"no .lua files in {from}");
-        report.Insert(0, $"RouteBuilder sticky: {fixes} drop-started quest step{(fixes == 1 ? "" : "s")} kept on screen in {changed} of {files} files.");
+        report.Insert(0, $"RouteBuilder sticky: {fixes} step{(fixes == 1 ? "" : "s")} kept on screen (drop-started quests, and as-you-go objectives no later step does) in {changed} of {files} files.");
         report.Insert(1, "");
         File.WriteAllLines(Path.Combine(outDir, "sticky.report.txt"), report);
-        Console.WriteLine($"{fixes} drop-started quest steps made sticky in {changed} of {files} files{(skipped > 0 ? $", {skipped} left as they were (see the report)" : "")}.");
+        Console.WriteLine($"{fixes} steps made sticky in {changed} of {files} files{(skipped > 0 ? $", {skipped} left as they were (see the report)" : "")}.");
         Console.WriteLine($"Guides written to {Path.GetFullPath(outDir)}; sticky.report.txt there lists every change.");
         return 0;
     }
 
     static string FixBody(string body, List<string> notes, ref int fixes, ref int skipped)
     {
+        int nFix = 0, nSkip = 0;
         string nl = body.Contains("\r\n") ? "\r\n" : "\n";
         var lines = body.Split('\n').Select(l => l.TrimEnd('\r')).ToList();
         string guide = lines.Select(l => l.Trim()).FirstOrDefault(l => l.StartsWith("#name "))?[6..].Trim() ?? "(no #name)";
@@ -108,14 +122,72 @@ public static class Sticky
             return -1;
         }
 
+        // the label of the step a sticky step lasts until: its own, or one put on it
+        string LabelFor(Step end, int q)
+        {
+            if ((end.Label ?? newLabels.GetValueOrDefault(end)) is string have) return have;
+            string label = "TurnIn" + q;
+            for (int sfx = 2; labels.Contains(label); sfx++) label = "TurnIn" + q + "_" + sfx;
+            labels.Add(label); newLabels[end] = label;
+            Add(end, "#label " + label);
+            return label;
+        }
+        Step? HandIn(int q, int after)
+        {
+            var ends = steps.Skip(after + 1).Where(x => x.Ids(TurninRx).Contains(q)).ToList();
+            return ends.FirstOrDefault(x => !x.Tagged) ?? ends.FirstOrDefault();
+        }
+        void MakeSticky(Step s, string label)
+        {
+            int cw = LineOf(s, l => l == "#completewith next" || l.StartsWith("#completewith next "));
+            replace[cw] = Regex.Match(lines[cw], @"^\s*").Value + "#completewith " + label;
+            if (!s.Has("#sticky")) Add(s, "#sticky");
+        }
+
+        // an "as you go" objective step (kill these, loot that, on the way): when it closes with the next step and no later
+        // step does that objective again before the hand-in, the player reaches the hand-in without it and nothing says
+        // where to get it. Sticky, until the quest's own hand-in.
+        void AsYouGo(int k)
+        {
+            var s = steps[k]; var goals = s.Goals();
+            if (goals.Count == 0) return;
+            var open = new List<(int Q, int Obj, int Item)>(); var ends = new List<Step>(); var noEnd = new HashSet<int>();
+            foreach (var g in goals)
+            {
+                var end = HandIn(g.Q, k);
+                if (end == null) { noEnd.Add(g.Q); continue; }
+                // done again by a step the guide waits on, before (or at) the hand-in
+                bool again = steps.Skip(k + 1).TakeWhile(x => x.No <= end.No).Where(x => !x.Along).SelectMany(x => x.Goals()).Any(h => h.Q == g.Q
+                    && (g.Item != 0 && h.Item == g.Item || g.Obj == 0 || h.Obj == 0 || g.Obj == h.Obj || g.Item != 0 && g.Obj == 0));
+                if (again) continue;
+                open.Add(g); ends.Add(end);
+            }
+            if (open.Count == 0)
+            {
+                if (noEnd.Count > 0) { notes.Add($"  {guide}: step {s.No} ({s.What()}): left as it was, quest {string.Join("/", noEnd)} is not handed in later in this guide"); nSkip++; }
+                return;
+            }
+            // until the last of those hand-ins
+            var last = ends.OrderBy(e => e.No).Last();
+            string label = LabelFor(last, last.Ids(TurninRx).First(q => open.Any(o => o.Q == q)));
+            MakeSticky(s, label);
+            nFix++;
+            string what = string.Join(", ", open.Select(o => o.Item != 0 ? $"item {o.Item} for {o.Q}" : o.Obj != 0 ? $"{o.Q} objective {o.Obj}" : $"{o.Q}").Distinct());
+            notes.Add($"  {guide}: step {s.No} ({s.What()}): #sticky, #completewith {label} (step {last.No}: {last.What()}{(last.Label == null ? ", label put on it" : "")}); no later step does {what} again before the hand-in"
+                      + (noEnd.Count > 0 ? $" (quest {string.Join("/", noEnd)} is not handed in in this guide)" : ""));
+        }
+
         for (int k = 0; k < steps.Count; k++)
         {
             var s = steps[k];
             if (!s.Has("#completewith next")) continue;
             var acc = s.Ids(AcceptRx).ToList();
-            if (acc.Count == 0) continue;
             // a quest that starts from an item: the step collects it for that quest, or uses it
-            if (!s.Ids(CollectRx).Any(acc.Contains) && !s.Body.Any(b => b.StartsWith(".use"))) continue;
+            if (acc.Count == 0 || !s.Ids(CollectRx).Any(acc.Contains) && !s.Body.Any(b => b.StartsWith(".use")))
+            {
+                AsYouGo(k);
+                continue;
+            }
             int q = acc[0];
             string name = s.What();
 
@@ -128,24 +200,15 @@ public static class Sticky
                 if (!steps[j].Has("#completewith next")) break;
             }
             work.ExceptWith(acc);
-            if (work.Count == 0) { notes.Add($"  {guide}: step {s.No} ({name}): left as it was, the step after it works on no quest to wait for"); skipped++; continue; }
+            if (work.Count == 0) { notes.Add($"  {guide}: step {s.No} ({name}): left as it was, the step after it works on no quest to wait for"); nSkip++; continue; }
             // where the player leaves: the hand-in of one of those (one everyone does, if there is one)
             var ends = steps.Skip(j + 1).Where(x => x.Ids(TurninRx).Any(work.Contains)).ToList();
             var end = ends.FirstOrDefault(x => !x.Tagged) ?? ends.FirstOrDefault();
-            if (end == null) { notes.Add($"  {guide}: step {s.No} ({name}): left as it was, quest {string.Join("/", work)} is not handed in later in this guide"); skipped++; continue; }
+            if (end == null) { notes.Add($"  {guide}: step {s.No} ({name}): left as it was, quest {string.Join("/", work)} is not handed in later in this guide"); nSkip++; continue; }
 
-            string? label = end.Label ?? newLabels.GetValueOrDefault(end);
-            if (label == null)
-            {
-                label = "TurnIn" + end.Ids(TurninRx).First(work.Contains);
-                for (int sfx = 2; labels.Contains(label); sfx++) label = "TurnIn" + end.Ids(TurninRx).First(work.Contains) + "_" + sfx;
-                labels.Add(label); newLabels[end] = label;
-                Add(end, "#label " + label);
-            }
+            string label = LabelFor(end, end.Ids(TurninRx).First(work.Contains));
             // the pickup step: sticky, until that hand-in
-            int cw = LineOf(s, l => l == "#completewith next" || l.StartsWith("#completewith next "));
-            replace[cw] = Regex.Match(lines[cw], @"^\s*").Value + "#completewith " + label;
-            if (!s.Has("#sticky")) Add(s, "#sticky");
+            MakeSticky(s, label);
             var also = new List<string>();
             // the dropped quest's own steps before that point: sticky too, or they are passed (and skipped) before it drops
             foreach (var x in steps.Skip(k + 1).TakeWhile(x => x != end))
@@ -155,10 +218,11 @@ public static class Sticky
                 Add(x, "#sticky"); Add(x, "#completewith " + label);
                 also.Add($"step {x.No} ({x.What()}) made sticky too");
             }
-            fixes++;
+            nFix++;
             notes.Add($"  {guide}: step {s.No} ({name}): #sticky, #completewith {label} (step {end.No}: {end.What()}{(end.Label == null ? ", label put on it" : "")})"
                       + (also.Count > 0 ? "; " + string.Join("; ", also) : ""));
         }
+        fixes += nFix; skipped += nSkip;
         if (addAfter.Count == 0 && replace.Count == 0) return body;
 
         var o = new List<string>();
