@@ -320,6 +320,10 @@ is add the quests the set misses:
   until that quest's own hand-in, so you do not reach the hand-in without the items and nothing saying where to get
   them. Every guide is copied to `--out`; `sticky.report.txt` lists each change, and the steps it left as they were
   (the quest is handed in in a later guide, so there is no step in this one to stop at).
+  With `--until-done` the steps get a plain `#sticky` instead, with no end label: each stays on screen until it is
+  done or the guide ends (skip it by hand if it is not going to happen), also when the quest is handed in in a later
+  guide, and the dropped quest's own steps anywhere later in the guide are made sticky too. For a guide that does as
+  many quests as it can.
 * **Report only.** `fill --report-only` writes no guides at all. It reads yours, works out the same things, and
   writes `Missing steps (Horde).txt` (and Alliance) into `--out` (default `report`), guide by guide in route order:
   quests with no `.accept` (with the step the pickup would go after, or why not), no `.turnin` (with the hand-in NPC),
