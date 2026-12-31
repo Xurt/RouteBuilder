@@ -107,6 +107,7 @@ public sealed class GameData
     public readonly Dictionary<int, int> QuestXp = new();
     public readonly Dictionary<int, Dictionary<int, double>> DropRates = new();   // item -> npc -> percent
     public readonly HashSet<int> Instances = new();
+    public readonly Dictionary<int, string> InstanceNames = new();
     public readonly Dictionary<int, int> TypicalXp = new();                        // by quest level
     public string Version = "unknown";
 
@@ -250,11 +251,11 @@ public sealed class GameData
             var m = rp.Match(line);
             if (m.Success) ParentArea[int.Parse(m.Groups[1].Value)] = int.Parse(m.Groups[2].Value);
         }
-        var rd = new Regex(@"^\s*\[(\d+)\]\s*=\s*\{""");
+        var rd = new Regex(@"^\s*\[(\d+)\]\s*=\s*\{""([^""]*)");
         foreach (var line in File.ReadLines(Path.Combine(zones, "dungeons.lua")))
         {
             var m = rd.Match(line);
-            if (m.Success) Instances.Add(int.Parse(m.Groups[1].Value));
+            if (m.Success) { Instances.Add(int.Parse(m.Groups[1].Value)); InstanceNames[int.Parse(m.Groups[1].Value)] = m.Groups[2].Value; }
         }
     }
 

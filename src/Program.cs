@@ -48,6 +48,9 @@ public static class Program
               --no-quest-text        leave out the quest's description line at the top of each objective step
                                      (otherwise it is put on every objective step, the guide's own and the new ones)
               --faction <Horde|Alliance>  fill (or report on) that faction's guides only
+              --no-elite             take elite and dungeon quests out of the guides (and the quests that need one
+                                     of them first): their steps go, or their lines in steps that do more; see
+                                     "Removed quests.txt"
               --report-only          write no guides: list the missing .accept / .turnin / .complete steps and the new
                                      quests that fit, guide by guide, in "Missing steps (<faction>).txt" (default out: report)
 
@@ -80,7 +83,7 @@ public static class Program
         {
             if (!argv[i].StartsWith("--")) { Console.Error.WriteLine($"Unexpected argument: {argv[i]}"); return 2; }
             string key = argv[i][2..];
-            if (key is "no-hearth" or "no-download" or "fresh" or "no-rxp-steps" or "no-quest-text" or "report-only" or "until-done") opt[key] = "1";
+            if (key is "no-hearth" or "no-download" or "fresh" or "no-rxp-steps" or "no-quest-text" or "report-only" or "until-done" or "no-elite") opt[key] = "1";
             else if (i + 1 < argv.Length) opt[key] = argv[++i];
             else { Console.Error.WriteLine($"--{key} needs a value"); return 2; }
         }
