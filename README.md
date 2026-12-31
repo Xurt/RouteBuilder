@@ -324,6 +324,15 @@ is add the quests the set misses:
   done or the guide ends (skip it by hand if it is not going to happen), also when the quest is handed in in a later
   guide, and the dropped quest's own steps anywhere later in the guide are made sticky too. For a guide that does as
   many quests as it can.
+* **No elite or dungeon quests** (`fill --no-elite`). Before filling, takes out of the guides every elite quest (an
+  objective only elites, rare elites or bosses give: Besseleth's Fang, Gallywix's Head; a rare that is not elite does
+  not count, nor a friendly quest NPC that happens to be elite), every dungeon quest (its zone is a dungeon, or its
+  targets only spawn in one: Wailing Caverns, Blackfathom Deeps, Gnomeregan), every quest the guide itself marks
+  `.group` (not `.group 0` or one tagged for some classes), and the quests that cannot be picked up without one of
+  those (Hinott's Assistance after Mission: Possible But Not Probable). A step that only did those goes, its `#label`
+  moving to the next step; in a step that does more, only their lines go (and their IDs in `.isOnQuest` checks).
+  `Removed quests.txt` in `--out` lists every change and why. Your own files are not changed; with `--report-only`
+  it lists what would go.
 * **Report only.** `fill --report-only` writes no guides at all. It reads yours, works out the same things, and
   writes `Missing steps (Horde).txt` (and Alliance) into `--out` (default `report`), guide by guide in route order:
   quests with no `.accept` (with the step the pickup would go after, or why not), no `.turnin` (with the hand-in NPC),

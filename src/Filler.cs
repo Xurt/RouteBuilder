@@ -84,10 +84,28 @@ public static class Filler
         bool reportOnly = opt.ContainsKey("report-only");
         string? onlyFaction = opt.TryGetValue("faction", out var ff) ? ff.Equals("alliance", StringComparison.OrdinalIgnoreCase) ? "Alliance" : ff.Equals("horde", StringComparison.OrdinalIgnoreCase) ? "Horde" : throw new InvalidOperationException("--faction must be Horde or Alliance") : null;
 
-        var files = new List<SrcFile>();
-        foreach (var path in Directory.EnumerateFiles(from, "*.lua").OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
+        var paths = Directory.EnumerateFiles(from, "*.lua").OrderBy(p => p, StringComparer.OrdinalIgnoreCase).ToList();
+        var texts = paths.ToDictionary(p => p, File.ReadAllText);
+        // --no-elite: elite and dungeon quests (and what needs them) out of the guides first
+        var removed = new List<string>();
+        if (opt.ContainsKey("no-elite"))
         {
-            var f = ReadFile(path, data);
+            var gone = Elite.ToRemove(data, texts.Values);
+            foreach (var path in paths)
+            {
+                var notes = new List<string>();
+                texts[path] = Elite.Strip(texts[path], path, gone, data, notes);
+                if (notes.Count > 0) { removed.Add(Path.GetFileName(path)); removed.AddRange(notes); removed.Add(""); }
+            }
+            removed.Insert(0, $"Elite and dungeon quests taken out of the guides (--no-elite), and the quests that need one of them first: {gone.Count(g => removed.Any(r => r.Contains($"[{g.Key}]")))} quests.");
+            removed.Insert(1, reportOnly ? "Nothing was written to the guides (--report-only): this is what fill would take out." : "The filled guides are written without them; your own files are not changed.");
+            removed.Insert(2, "");
+            Console.WriteLine($"--no-elite: {removed.Count(l => l.Contains(" taken out"))} steps changed or taken out for elite and dungeon quests: see Removed quests.txt");
+        }
+        var files = new List<SrcFile>();
+        foreach (var path in paths)
+        {
+            var f = ReadFile(path, data, texts[path]);
             if (f.Bodies.Count > 0) files.Add(f);
         }
         if (files.Count == 0) throw new InvalidOperationException($"no guides (.lua files with RegisterGuide) in {from}");
@@ -105,6 +123,7 @@ public static class Filler
         }
 
         Directory.CreateDirectory(outDir);
+        if (opt.ContainsKey("no-elite")) File.WriteAllLines(Path.Combine(outDir, "Removed quests.txt"), removed);
         if (reportOnly)
         {
             Console.WriteLine();
@@ -148,9 +167,9 @@ public static class Filler
     }
 
     // ------------------------------------------------------------------ reading
-    static SrcFile ReadFile(string path, GameData data)
+    static SrcFile ReadFile(string path, GameData data, string? text = null)
     {
-        var f = new SrcFile { Path = path, Text = File.ReadAllText(path) };
+        var f = new SrcFile { Path = path, Text = text ?? File.ReadAllText(path) };
         f.Newline = f.Text.Contains("\r\n") ? "\r\n" : "\n";
         int block = 0;
         foreach (Match m in RxpServices.GuideRx.Matches(f.Text))
@@ -549,7 +568,7 @@ public static class Filler
             string zone = r.ZoneOrSort > 0 ? AreaName(r.ZoneOrSort) : ga != null ? AreaName(ga.Value) : r.StartItems.Count > 0 ? "Started from an item" : "Unknown";
             string why;
             bool instance = r.ZoneOrSort > 0 && (data.Instances.Contains(r.ZoneOrSort) || data.Instances.Contains(data.Parent(r.ZoneOrSort))
-                            || data.Areas.GetValueOrDefault(r.ZoneOrSort) is { HasBounds: false } || zone.Contains("dungeon", StringComparison.OrdinalIgnoreCase));
+                            || zone.Contains("dungeon", StringComparison.OrdinalIgnoreCase));
             if (instance) zone = "Dungeons and battlegrounds";
             if (run.LeftWhy.TryGetValue(r.Id, out var lw)) why = $"{lw.Guide}: {lw.Why}";
             else if (instance) why = $"a dungeon or battleground quest ({AreaName(r.ZoneOrSort)})";
